@@ -328,8 +328,26 @@ struct SelectionBar: View {
     }
 }
 
+/// The native macOS player (AVPlayerView). SwiftUI's VideoPlayer crashes in SwiftPM-built apps.
+struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = true
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+
 struct PreviewSheet: View {
     let item: VideoItem
+    var testPlayer: AVPlayer? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
@@ -339,7 +357,7 @@ struct PreviewSheet: View {
             ZStack {
                 Color.black
                 if let player {
-                    VideoPlayer(player: player)
+                    PlayerView(player: player)
                 } else if model.isDemo {
                     Demo.placeholder(for: item.id)
                 } else {
@@ -362,6 +380,7 @@ struct PreviewSheet: View {
             .padding(16)
         }
         .onAppear {
+            if let testPlayer { player = testPlayer; return }
             guard !model.isDemo else { return }
             LibraryService.shared.playerItem(item.id) { playerItem in
                 guard let playerItem else { return }

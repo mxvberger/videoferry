@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Photos
 import SwiftUI
 
@@ -8,6 +9,10 @@ enum Entry {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             Snapshot.run(outDir: URL(fileURLWithPath: args[i + 1]))
+            return
+        }
+        if let i = args.firstIndex(of: "--playtest"), i + 2 < args.count {
+            PlayTest.run(video: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
         if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
@@ -144,6 +149,50 @@ enum Snapshot {
             print("wrote", url.path)
             window.orderOut(nil)
         }
+    }
+}
+
+// MARK: - Renders the preview sheet with a real player offscreen (catches player crashes)
+
+enum PlayTest {
+    @MainActor static func run(video: URL, out: URL) {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let model = Demo.model(stage: .browse)
+        var item = model.months.first!.items.first!
+        var player = AVPlayer(url: video)
+        if video.lastPathComponent == "photos" {   // real path: PhotoKit player item for the smallest local video
+            let videos = LibraryService.shared.loadVideos()
+            guard let pick = videos.filter(\.isLocal).min(by: { $0.bytes < $1.bytes }) else { print("no local video"); return }
+            item = pick
+            var got: AVPlayerItem?
+            var done = false
+            LibraryService.shared.playerItem(pick.id) { got = $0; done = true }
+            let deadline = Date().addingTimeInterval(20)
+            while !done && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+            guard let got else { print("no player item"); return }
+            player = AVPlayer(playerItem: got)
+        }
+        player.isMuted = true
+        let size = NSSize(width: 760, height: 500)
+        let host = NSHostingView(rootView: PreviewSheet(item: item, testPlayer: player).environment(model)
+            .frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.orderBack(nil)
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+        print("player status:", player.currentItem?.status.rawValue ?? -1, "time:", player.currentTime().seconds)
+        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: out)
+        }
+        player.pause()
+        print("PLAYTEST OK")
     }
 }
 
