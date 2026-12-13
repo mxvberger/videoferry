@@ -35,14 +35,20 @@ final class EngineTests: XCTestCase {
         var rec = CopyRecord(item: item, file: dir.appendingPathComponent("a, \"b\".mov"))
         rec.sha = "abc"; rec.copied = true; rec.verified = true; rec.note = "Copied, then checked"
         let url = dir.appendingPathComponent("videoferry-manifest-1.csv")
-        Manifest.write([rec], to: url)
+        Manifest.write([rec], root: dir, person: "Sam", to: url)
         let rows = Manifest.parse(try String(contentsOf: url, encoding: .utf8))
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(rows[0], Manifest.fields)
+        XCTAssertEqual(Array(rows[0].prefix(11)), Manifest.cliFields, "the command-line tool's columns come first, unchanged")
         XCTAssertEqual(rows[1][0], item.id)
         XCTAssertEqual(rows[1][3], rec.file.path)
         XCTAssertEqual(rows[1][4], "abc")
         XCTAssertEqual(rows[1][10], "Copied, then checked")
+        let col = Manifest.columns(rows[0])
+        XCTAssertEqual(rows[1][col["path"]!], "a, \"b\".mov", "path relative to the library")
+        XCTAssertEqual(rows[1][col["person"]!], "Sam")
+        XCTAssertEqual(rows[1][col["action"]!], "move")
+        XCTAssertEqual(rows[1][col["name"]!], item.filename)
     }
 
     func testKnownFilesLaterRunWinsForSameVideo() throws {
@@ -226,5 +232,237 @@ final class ManifestRobustnessTests: XCTestCase {
     func testParseHandlesCRLFQuotesAndUnicode() {
         let rows = Manifest.parse("a,b\r\n\"x, \"\"y\"\"\",Zoë 🎿\r\n")
         XCTAssertEqual(rows, [["a", "b"], ["x, \"y\"", "Zoë 🎿"]])
+    }
+}
+
+
+final class ArchiveTests: XCTestCase {
+    var dir: URL!
+    var root: URL { dir.appendingPathComponent("videoferry", isDirectory: true) }
+    let fm = FileManager.default
+
+    override func setUpWithError() throws {
+        dir = fm.temporaryDirectory.appendingPathComponent("vf-archive-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? fm.removeItem(at: dir) }
+
+    func put(_ rel: String, _ text: String = "video") throws -> URL {
+        let url = root.appendingPathComponent(rel)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    func log(_ rows: [(uuid: String, file: String, sha: String)], name: String = "videoferry-manifest-20260101-000000.csv") throws {
+        let h = Manifest.cliFields.joined(separator: ",")
+        let body = rows.map { "\($0.uuid),,,\($0.file),\($0.sha),,,5,yes,yes,Copied" }.joined(separator: "\n")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("\(h)\n\(body)\n".utf8).write(to: root.appendingPathComponent(name))
+    }
+
+    func testFolderNamesAreSafeAndNeverLookLikeAYear() {
+        XCTAssertEqual(Archive.folderName(for: " Renée "), "Renée")
+        XCTAssertEqual(Archive.folderName(for: "a/b:c"), "a-b-c")
+        XCTAssertEqual(Archive.folderName(for: ".hidden"), "hidden")
+        XCTAssertEqual(Archive.folderName(for: "2024"), "2024 videos")
+        XCTAssertEqual(Archive.folderName(for: "   "), "Videos")
+    }
+
+    func testOnePersonLibraryUsesYearFolders() throws {
+        XCTAssertEqual(Archive.state(of: root), .empty)
+        let r = try Archive.prepare(root: root, plan: .init(mode: .single, person: "Sam"))
+        XCTAssertEqual(r.base, root)
+        XCTAssertEqual(r.info.people, ["Sam"])
+        XCTAssertEqual(Archive.state(of: root), .library(r.info))
+        let item = EngineTests().video(date: "2026-08-14T18:30:12Z")
+        XCTAssertEqual(TransferEngine.targetFile(for: item, in: r.base, owners: [:]).path,
+                       root.appendingPathComponent("2026/2026-08/\(item.targetName)").path)
+    }
+
+    func testSeveralPeopleEachGetTheirOwnFolder() throws {
+        let sam = try Archive.prepare(root: root, plan: .init(mode: .family, person: "Sam"))
+        XCTAssertEqual(sam.base, root.appendingPathComponent("Sam", isDirectory: true))
+        let alex = try Archive.prepare(root: root, plan: .init(mode: .family, person: "Alex"))
+        XCTAssertEqual(alex.base, root.appendingPathComponent("Alex", isDirectory: true))
+        XCTAssertEqual(alex.info.people, ["Sam", "Alex"])
+        XCTAssertEqual(alex.info.id, sam.info.id, "same library")
+    }
+
+    func testOnePersonLibraryBecomesFamilyAndLogsFollowTheFiles() throws {
+        try Archive.prepare(root: root, plan: .init(mode: .single, person: "Alex"))
+        let old = try put("2026/2026-08/2026-08-14_183012_IMG_1.MOV")
+        try log([("A", old.path, "h1")])
+        XCTAssertNotNil(Manifest.knownFiles(in: root)[old.path])
+
+        let r = try Archive.prepare(root: root, plan: .init(mode: .family, person: "Sam", existingOwner: "Alex"))
+        let moved = root.appendingPathComponent("Alex/2026/2026-08/2026-08-14_183012_IMG_1.MOV")
+        XCTAssertTrue(fm.fileExists(atPath: moved.path))
+        XCTAssertFalse(fm.fileExists(atPath: old.path))
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("2026").path), "empty year folder cleaned up")
+        XCTAssertEqual(Manifest.knownFiles(in: root)[moved.path], .init(uuid: "A", sha: "h1"), "resume and protection still work")
+        XCTAssertEqual(r.info.mode, .family)
+        XCTAssertEqual(r.info.people, ["Alex", "Sam"])
+        XCTAssertEqual(r.base, root.appendingPathComponent("Sam", isDirectory: true))
+    }
+
+    func testDriveFromEarlierVersionIsAdoptedOrMovedForSeveralPeople() throws {
+        let old = try put("2025/2025-05/2025-05-01_100000_IMG_2.MOV")
+        try log([("B", old.path, "h2")])
+        XCTAssertEqual(Archive.state(of: root), .legacy)
+        let single = try Archive.prepare(root: root, plan: .init(mode: .single, person: "Sam"))
+        XCTAssertEqual(single.base, root)
+        XCTAssertTrue(fm.fileExists(atPath: old.path), "one person: nothing moves")
+
+        try fm.removeItem(at: Archive.infoURL(root))
+        XCTAssertEqual(Archive.state(of: root), .legacy)
+        let family = try Archive.prepare(root: root, plan: .init(mode: .family, person: "Sam", existingOwner: "Alex"))
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("Alex/2025/2025-05/2025-05-01_100000_IMG_2.MOV").path))
+        XCTAssertEqual(family.info.people, ["Alex", "Sam"])
+    }
+
+    func testMirrorDriveIsRefused() throws {
+        var info = LibraryInfo(mode: .single, people: ["Sam"])
+        info.role = .mirror
+        try Archive.write(info, to: root)
+        XCTAssertThrowsError(try Archive.prepare(root: root, plan: .init(mode: .single, person: "Sam")))
+    }
+
+    func testOldSettingsFileWithMissingFieldsStillOpens() throws {
+        try fm.createDirectory(at: Archive.hidden(root), withIntermediateDirectories: true)
+        try Data(#"{"mode":"family","people":["Sam"]}"#.utf8).write(to: Archive.infoURL(root))
+        XCTAssertEqual(Archive.read(root)?.people, ["Sam"])
+        XCTAssertEqual(Archive.read(root)?.role, .main)
+    }
+
+    func testResolveFindsFilesLoggedUnderAnotherDriveName() throws {
+        let fam = try put("Alex/2026/2026-08/x.mov")
+        let one = try put("2025/2025-01/y.mov")
+        XCTAssertEqual(Archive.resolve(file: "/Volumes/Old T7/videoferry/Alex/2026/2026-08/x.mov", path: "", root: root)?.path, fam.path)
+        XCTAssertEqual(Archive.resolve(file: "/Volumes/Old T7/videoferry/2025/2025-01/y.mov", path: "", root: root)?.path, one.path)
+        XCTAssertEqual(Archive.resolve(file: "/elsewhere/z.mov", path: "Alex/2026/2026-08/x.mov", root: root)?.path, fam.path, "path column wins")
+        XCTAssertNil(Archive.resolve(file: "", path: "", root: root))
+    }
+
+    func testMergeNeverOverwrites() throws {
+        let src = try put("a/2026/clash.mov", "new")
+        let dst = try put("b/2026/clash.mov", "old")
+        _ = try put("a/2026/only.mov", "only")
+        try Archive.merge(root.appendingPathComponent("a/2026"), into: root.appendingPathComponent("b/2026"))
+        XCTAssertEqual(try String(contentsOf: dst, encoding: .utf8), "old")
+        XCTAssertEqual(try String(contentsOf: src, encoding: .utf8), "new", "the clashing file stays where it was")
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("b/2026/only.mov").path))
+    }
+
+    func testIdenticalVideoIsStoredOnce() throws {
+        let alex = try put("Alex/2026/2026-08/v.mov", "same bytes")
+        let fresh = try put("Sam/2026/2026-08/v.mov", "same bytes")
+        let other = try put("Sam/2026/2026-08/w.mov", "other bytes!")
+        XCTAssertEqual(TransferEngine.twin(of: "h", size: FileStat.size(fresh), besides: fresh, in: ["h": alex]), alex)
+        XCTAssertNil(TransferEngine.twin(of: "h", size: FileStat.size(other), besides: other, in: ["h": alex]), "size must match")
+        XCTAssertNil(TransferEngine.twin(of: "h", size: FileStat.size(alex), besides: alex, in: ["h": alex]), "not itself")
+        XCTAssertNil(TransferEngine.twin(of: "", size: FileStat.size(fresh), besides: fresh, in: ["": alex]), "no hash, no twin")
+    }
+
+    func testSharedFileKeepsItsFirstOwner() throws {
+        let f = try put("Alex/2026/2026-08/v.mov")
+        try log([("A", f.path, "same"), ("B", f.path, "same")])
+        XCTAssertEqual(Manifest.knownFiles(in: root)[f.path]?.uuid, "A")
+    }
+
+    func testDeletesAreLoggedButNeverCountAsFiles() throws {
+        var v = EngineTests().video(name: "IMG_9.MOV")
+        v.isFavorite = false
+        v.albums = ["Ski", "Family"]
+        let url = root.appendingPathComponent("videoferry-manifest-1.csv")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        Manifest.write([], deletes: [v], root: root, person: "Sam", to: url)
+        let rows = Manifest.parse(try String(contentsOf: url, encoding: .utf8))
+        let col = Manifest.columns(rows[0])
+        XCTAssertEqual(rows[1][col["action"]!], "delete")
+        XCTAssertEqual(rows[1][col["albums"]!], "Ski | Family")
+        XCTAssertEqual(rows[1][col["verified"]!], "no")
+        XCTAssertTrue(Manifest.knownFiles(in: root).isEmpty)
+    }
+}
+
+final class ChoiceTests: XCTestCase {
+    func v(_ id: String, _ duration: Double = 12, bytes: Int64 = 10, date: String = "2026-08-14T18:30:12Z", fav: Bool = false) -> VideoItem {
+        var item = EngineTests().video(id, date: date, bytes: bytes)
+        item = VideoItem(id: item.id, date: item.date, duration: duration, bytes: bytes, filename: "IMG_\(id).MOV",
+                         isLocal: true, hasEdit: false, editExtension: "mov", isFavorite: fav)
+        return item
+    }
+
+    @MainActor func testMoveAndDeleteExcludeEachOtherAndFavouritesStay() {
+        let a = v("a"), b = v("b"), fav = v("f", fav: true)
+        let m = AppModel()
+        m.months = AppModel.group([a, b, fav])
+        m.toggleMonth(a.monthKey)
+        XCTAssertEqual(m.selectedCount, 3)
+        XCTAssertTrue(m.decide(b, .delete))
+        XCTAssertEqual(m.decision(b.id), .delete)
+        XCTAssertEqual(m.selectedCount, 2, "a video marked for deletion is never also moved")
+        XCTAssertEqual(m.deleteItems.map(\.id), [b.id])
+        XCTAssertEqual(m.state(of: m.months[0]), .all, "the month counts as fully ticked without the deleted one")
+        XCTAssertFalse(m.decide(fav, .delete), "favourites can't be deleted without a copy")
+        XCTAssertEqual(m.decision(fav.id), .move)
+        m.toggleMonth(a.monthKey)
+        XCTAssertEqual(m.selectedCount, 0)
+        XCTAssertEqual(m.deleteCount, 1, "unticking the month leaves delete marks alone")
+        m.toggleMonth(a.monthKey)
+        XCTAssertFalse(m.picked.contains(b.id), "ticking the month skips videos marked for deletion")
+        m.setVideo(b.id, true)
+        XCTAssertEqual(m.decision(b.id), .move, "ticking its circle takes the delete mark off")
+        m.toggleDelete(a)
+        m.toggleDelete(a)
+        XCTAssertEqual(m.decision(a.id), .keep)
+    }
+
+    @MainActor func testOnlyDeletesSkipTheDrive() {
+        let a = v("a")
+        let m = AppModel()
+        m.months = AppModel.group([a])
+        m.stage = .browse
+        m.decide(a, .delete)
+        m.continueFromBrowse()
+        XCTAssertEqual(m.stage, .confirmDelete)
+    }
+
+    @MainActor func testSuggestions() {
+        let short = v("s", 1.4)
+        let d1 = v("d1", 33.3, bytes: 500, date: "2025-01-01T10:00:00Z")
+        let d2 = v("d2", 33.3, bytes: 500, date: "2025-06-01T10:00:00Z")      // same length and size, months apart
+        let n1 = v("n1", 20.0, bytes: 100, date: "2025-02-01T10:00:00Z")
+        let n2 = v("n2", 20.0, bytes: 900, date: "2025-02-01T10:01:30Z")      // same length, 90 s apart
+        let far = v("far", 20.0, bytes: 300, date: "2025-03-01T10:00:00Z")    // same length, other day, other size
+        let big = v("big", 50, bytes: 9_000)
+        let s = AppModel.suggestions(for: [short, d1, d2, n1, n2, far, big])
+        XCTAssertEqual(s.first { $0.id == "s:short" }?.items.map(\.id), ["s"])
+        XCTAssertEqual(Set(s.first { $0.id == "s:dupes" }!.items.map(\.id)), ["d1", "d2", "n1", "n2"])
+        XCTAssertEqual(s.first { $0.id == "s:big" }?.items.first?.id, "big")
+    }
+
+    @MainActor func testPlanFollowsTheLibraryOnTheDrive() {
+        let m = AppModel()
+        m.months = AppModel.group([v("a")])
+        m.picked = ["a"]
+        m.destination = Destination(id: "/Volumes/T7", name: "T7", folder: URL(fileURLWithPath: "/Volumes/T7/videoferry"),
+                                    free: 1 << 40, capacity: 1 << 40, format: "APFS", isVolume: true)
+        m.libraryState = .library(LibraryInfo(mode: .single, people: ["Alex"]))
+        m.personName = "Alex"
+        XCTAssertEqual(m.plan, Archive.Plan(mode: .single, person: "Alex"))
+        XCTAssertNil(m.planNote)
+        XCTAssertEqual(m.plannedPath, "T7 › videoferry › 2026 › 2026-08")
+        m.personName = "Sam"
+        XCTAssertEqual(m.plan, Archive.Plan(mode: .family, person: "Sam", existingOwner: "Alex"))
+        XCTAssertNotNil(m.planNote?.range(of: "Alex's videos move into a folder named Alex"))
+        XCTAssertEqual(m.plannedPath, "T7 › videoferry › Sam › 2026 › 2026-08")
+        m.libraryState = .library(LibraryInfo(mode: .family, people: ["Alex", "Sam"]))
+        XCTAssertEqual(m.plan, Archive.Plan(mode: .family, person: "Sam"))
+        XCTAssertNil(m.planNote)
+        m.personName = "  "
+        XCTAssertNotNil(m.libraryProblem)
     }
 }

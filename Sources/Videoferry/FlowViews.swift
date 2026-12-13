@@ -150,6 +150,7 @@ struct DestinationView: View {
                     Label("Needs \(Fmt.bytes(model.neededBytes)). \(d.name) has \(Fmt.bytes(d.free)) free.", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 }
+                if model.destination != nil { LibraryChoice().padding(.top, 6) }
             }
         } footer: {
             Button("Back") { model.stage = .browse }
@@ -159,11 +160,126 @@ struct DestinationView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(model.fitProblem != nil)
+            .disabled(model.fitProblem != nil || model.libraryProblem != nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWorkspace.didMountNotification, object: nil)) { _ in model.refreshVolumes() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in model.refreshVolumes() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in model.refreshVolumes() }
+    }
+}
+
+/// Whose videos these are, and so how the folders on the drive look.
+struct LibraryChoice: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var m = model
+        VStack(alignment: .leading, spacing: 14) {
+            switch model.libraryState {
+            case .empty, .legacy:
+                let legacy = model.libraryState == .legacy
+                Text(legacy ? "Library" : "New library").font(.headline)
+                if legacy {
+                    Text("This drive already has videos from an earlier videoferry.")
+                        .foregroundStyle(.secondary)
+                }
+                Picker("Who is this library for?", selection: $m.newMode) {
+                    Text("One person").tag(LibraryInfo.Mode.single)
+                    Text("Several people, each with their own folder").tag(LibraryInfo.Mode.family)
+                }
+                .pickerStyle(.radioGroup)
+                nameField("Whose videos are these?", text: $m.personName)
+                if legacy && model.newMode == .family {
+                    nameField("Whose are the videos already on it?", text: $m.legacyOwner)
+                }
+            case .library(let info) where info.mode == .single:
+                let owner = info.people.first ?? ""
+                Text("Library of \(owner)").font(.headline)
+                Picker("Whose videos are these?", selection: Binding(
+                    get: { model.trimmedPerson == owner ? owner : "" },
+                    set: { new in
+                        if new == owner {
+                            if model.trimmedPerson != owner { model.otherName = model.personName }
+                            model.personName = owner
+                        } else {
+                            model.personName = model.otherName == owner ? "" : model.otherName
+                        }
+                    })) {
+                    Text("\(owner)'s").tag(owner)
+                    Text("Someone else's").tag("")
+                }
+                .pickerStyle(.radioGroup)
+                if model.trimmedPerson != owner { nameField("Name", text: $m.personName) }
+            case .library(let info):
+                Text("Library of \(info.people.formatted(.list(type: .and)))").font(.headline)
+                Picker("Whose videos are these?", selection: Binding(
+                    get: { info.people.contains(model.trimmedPerson) ? model.trimmedPerson : "" },
+                    set: { new in
+                        if new.isEmpty {
+                            model.personName = info.people.contains(model.otherName) ? "" : model.otherName
+                        } else {
+                            if !info.people.contains(model.trimmedPerson) { model.otherName = model.personName }
+                            model.personName = new
+                        }
+                    })) {
+                    ForEach(info.people, id: \.self) { Text($0).tag($0) }
+                    Text("Someone new").tag("")
+                }
+                .pickerStyle(.radioGroup)
+                if !info.people.contains(model.trimmedPerson) { nameField("Name", text: $m.personName) }
+            }
+            Label(model.plannedPath, systemImage: "folder")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let note = model.planNote {
+                Label(note, systemImage: "arrow.turn.down.right")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+            }
+            if let problem = model.libraryProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    private func nameField(_ label: String, text: Binding<String>) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+            TextField("Name", text: text)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 240)
+        }
+    }
+}
+
+/// Small thumbnails of the videos marked for deletion, so nobody deletes blind.
+struct DeleteStrip: View {
+    let items: [VideoItem]
+    var side: CGFloat = 92
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: side, maximum: side + 30), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Color.clear
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay { Thumbnail(item: item).scaledToFill() }
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.7), lineWidth: 1.5))
+                    Text(Fmt.shortDay.string(from: item.date))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
     }
 }
 
@@ -281,6 +397,7 @@ struct ResultView: View {
         let job = model.job
         let name = model.destination?.name ?? "your drive"
         let allGood = job.failed.isEmpty && job.passed.count == job.total
+        let removing = job.passed.count + job.deletes.count
         FlowScaffold(step: "Step 4 of 4",
                      title: allGood ? "\(Fmt.videos(job.passed.count)) are safe on \(name)"
                                     : "\(job.passed.count) of \(Fmt.videos(job.total)) are safe on \(name)",
@@ -316,25 +433,76 @@ struct ResultView: View {
                         }
                     }
                 }
+                if !job.deletes.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Also \(Fmt.videos(job.deletes.count)) to delete without a copy · \(Fmt.bytes(job.deleteBytes))")
+                            .font(.headline)
+                        DeleteStrip(items: job.deletes, side: 72)
+                    }
+                }
                 if let error = model.removeError {
                     Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
                 }
             }
         } footer: {
-            Button("Keep them in Photos") { model.keepAll() }
+            Button("Keep all in Photos") { model.keepAll() }
             Spacer()
             Button(role: .destructive) { confirm = true } label: {
                 Text("Remove from Photos…").frame(minWidth: 160)
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
-            .disabled(job.passed.isEmpty)
+            .disabled(removing == 0)
         }
-        .alert("Remove \(Fmt.videos(job.passed.count)) from Photos?", isPresented: $confirm) {
+        .alert("Remove \(Fmt.videos(removing)) from Photos?", isPresented: $confirm) {
             Button("Remove", role: .destructive) { Task { await model.removeVerified() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This frees about \(Fmt.bytes(job.passedBytes)) in iCloud, on all your devices. They stay in Recently Deleted for 30 days. Your checked copies stay on \(name).")
+            Text(removeMessage(job, name))
+        }
+    }
+}
+
+@MainActor private func removeMessage(_ job: TransferJob, _ name: String) -> String {
+    var lines: [String] = []
+    if !job.passed.isEmpty { lines.append("\(Fmt.videos(job.passed.count)) have a checked copy on \(name).") }
+    if !job.deletes.isEmpty { lines.append("\(Fmt.videos(job.deletes.count)) are deleted without a copy.") }
+    lines.append("This frees about \(Fmt.bytes(job.passedBytes + job.deleteBytes)) in iCloud, on all your devices. Everything stays in Recently Deleted for 30 days.")
+    return lines.joined(separator: " ")
+}
+
+struct ConfirmDeleteView: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirm = false
+
+    var body: some View {
+        let items = model.deleteItems
+        FlowScaffold(step: nil,
+                     title: "Delete \(Fmt.videos(items.count)) without a copy?",
+                     subtitle: "Nothing is copied to a drive. They go to Recently Deleted in Photos and are gone for good after 30 days.") {
+            VStack(alignment: .leading, spacing: 16) {
+                DeleteStrip(items: items)
+                Text("\(Fmt.bytes(model.deleteBytes)) freed in iCloud, on all your devices.")
+                    .foregroundStyle(.secondary)
+                if let error = model.removeError {
+                    Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            Button("Back") { model.stage = .browse }
+            Spacer()
+            Button(role: .destructive) { confirm = true } label: {
+                Text("Delete from Photos…").frame(minWidth: 160)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .disabled(items.isEmpty)
+        }
+        .alert("Delete \(Fmt.videos(items.count)) from Photos?", isPresented: $confirm) {
+            Button("Delete", role: .destructive) { Task { await model.deleteMarked() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("There is no copy on a drive. They stay in Recently Deleted for 30 days.")
         }
     }
 }
@@ -343,12 +511,18 @@ struct DoneView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let job = model.job
         let name = model.destination?.name ?? "your drive"
+        let moved = model.movedCount, deleted = model.deletedCount
+        let title: String = {
+            guard model.removed else { return "Your videos are on \(name)" }
+            if moved > 0 && deleted > 0 { return "\(moved) moved to \(name), \(deleted) deleted" }
+            if moved > 0 { return "\(Fmt.videos(moved)) moved to \(name)" }
+            return "\(Fmt.videos(deleted)) deleted"
+        }()
         FlowScaffold(step: nil,
-                     title: model.removed ? "\(Fmt.videos(job.passed.count)) moved to \(name)" : "Your videos are on \(name)",
+                     title: title,
                      subtitle: model.removed
-                        ? "About \(Fmt.bytes(job.passedBytes)) frees up when Recently Deleted is emptied, or by itself after 30 days."
+                        ? "About \(Fmt.bytes(model.movedBytes + model.deletedBytes)) frees up when Recently Deleted is emptied, or by itself after 30 days."
                         : "They also stay in Photos. Open videoferry again any time to free up the space.",
                      centered: true) {
             Image(systemName: "checkmark.circle.fill")
@@ -357,9 +531,9 @@ struct DoneView: View {
                 .foregroundStyle(.green)
                 .padding(.top, 8)
         } footer: {
-            Button("Show in Finder") { model.showInFinder() }
+            if !model.job.records.isEmpty { Button("Show in Finder") { model.showInFinder() } }
             Spacer()
-            Button { model.startOver() } label: { Text("Move more videos").frame(minWidth: 150) }
+            Button { model.startOver() } label: { Text("Back to my videos").frame(minWidth: 150) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
         }

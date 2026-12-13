@@ -20,7 +20,7 @@ enum Entry {
             return
         }
         if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
-            SelfTest.run(dest: URL(fileURLWithPath: args[i + 1]))
+            SelfTest.run(dest: URL(fileURLWithPath: args[i + 1]), person: i + 2 < args.count ? args[i + 2] : "Selftest")
             return
         }
         VideoferryApp.main()
@@ -79,15 +79,21 @@ enum Demo {
                 let day = 1 + (k * 7) % 27
                 let date = cal.date(from: DateComponents(year: y, month: mo, day: day, hour: 9 + k % 10, minute: k % 60))!
                 items.append(VideoItem(
-                    id: "demo-\(y)-\(mo)-\(k)", date: date, duration: Double(6 + (k * 37) % 170),
+                    id: "demo-\(y)-\(mo)-\(k)", date: date, duration: k % 13 == 5 ? 1.4 : Double(6 + (k * 37) % 170),
                     bytes: Int64(gb * 1_000_000_000 / Double(n)), filename: "IMG_\(4000 + k).MOV",
-                    isLocal: (k + mo) % 4 != 0, hasEdit: k % 9 == 0, editExtension: "mov"))
+                    isLocal: (k + mo) % 4 != 0, hasEdit: k % 9 == 0, editExtension: "mov",
+                    isFavorite: k % 7 == 2, albums: k % 5 == 0 ? ["Holidays"] : [],
+                    latitude: 47.0 + Double(k % 9) * 0.3, longitude: 10.0 + Double(k % 7) * 0.4, width: 1920, height: 1080))
             }
         }
         m.months = AppModel.group(items)
+        m.suggestions = AppModel.suggestions(for: items)
         let demoPick: Set<String> = ["2026-08", "2026-07", "2026-10"]
         m.picked = Set(items.filter { demoPick.contains($0.monthKey) }.map(\.id))
-        m.picked.subtract(["demo-2026-8-3", "demo-2026-8-11"])
+        m.picked.subtract(["demo-2026-8-3", "demo-2026-8-11", "demo-2026-8-4", "demo-2026-8-6"])
+        m.marked = ["demo-2026-8-4", "demo-2026-8-6"]
+        m.personName = "Sam"
+        m.libraryState = .library(LibraryInfo(mode: .single, people: ["Alex"]))
         m.focus = "2026-08"
         m.volumes = [
             Destination(id: "/Volumes/Samsung T7", name: "Samsung T7", folder: URL(fileURLWithPath: "/Volumes/Samsung T7/videoferry"),
@@ -97,6 +103,7 @@ enum Demo {
         ]
         m.destination = m.volumes[0]
         let job = TransferJob()
+        job.deletes = m.deleteItems
         let sel = m.selectedItems
         job.total = sel.count
         job.bytesTotal = sel.reduce(0) { $0 + $1.bytes }
@@ -113,6 +120,10 @@ enum Demo {
         }
         m.job = job
         m.removed = stage == .done
+        m.movedCount = sel.count
+        m.movedBytes = sel.reduce(0) { $0 + $1.bytes }
+        m.deletedCount = job.deletes.count
+        m.deletedBytes = job.deleteBytes
         m.stage = stage
         return m
     }
@@ -150,18 +161,30 @@ enum ClickTest {
 
         let start = model.selectedCount
         click(window, host, circle)
-        check("circle leaves the video out (\(start) -> \(model.selectedCount))", model.selectedCount == start - 1 && model.preview == nil)
+        check("circle leaves the video out (\(start) -> \(model.selectedCount))", model.selectedCount == start - 1 && model.review == nil)
         click(window, host, circle)
-        check("circle adds it back (\(model.selectedCount))", model.selectedCount == start && model.preview == nil)
+        check("circle adds it back (\(model.selectedCount))", model.selectedCount == start && model.review == nil)
         click(window, host, picture)
-        check("picture opens the player, selection unchanged", model.preview != nil && model.selectedCount == start)
-        model.preview = nil
+        check("picture opens the player, selection unchanged", model.review != nil && model.selectedCount == start)
+        model.review = nil
         pump(0.5)
+        if let marked = aug.items.first(where: { model.marked.contains($0.id) }), let f = frames["thumb:\(marked.id)"] {
+            let deletes = model.deleteCount
+            click(window, host, NSPoint(x: f.minX + 30, y: f.maxY - 18))
+            check("red Delete badge takes the mark off (\(deletes) -> \(model.deleteCount))",
+                  model.deleteCount == deletes - 1 && model.decision(marked.id) == .keep && model.review == nil)
+        } else {
+            check("a marked video to click", false)
+        }
+        let movable = model.movable(aug.items).count
+        let before = model.selectedCount, pickedInAug = model.pickedCount(in: aug)
         click(window, host, augustBox)
-        check("partly ticked month box fills the month (\(model.selectedCount))", model.state(of: aug) == .all && model.selectedCount == start + 2)
+        check("partly ticked month box fills the month (\(model.selectedCount))",
+              model.state(of: aug) == .all && model.selectedCount == before + movable - pickedInAug)
         click(window, host, augustBox)
-        check("full month box empties it (\(model.selectedCount))", model.state(of: aug) == .none && model.selectedCount == start + 2 - 29)
-        check("box clicks never open the player", model.preview == nil)
+        check("full month box empties it, delete marks stay (\(model.selectedCount))",
+              model.state(of: aug) == .none && model.selectedCount == before - pickedInAug && model.markedCount(aug.items) == 1)
+        check("box clicks never open the player", model.review == nil)
         print(ok ? "CLICKTEST OK" : "CLICKTEST FAILED")
     }
 
@@ -199,11 +222,19 @@ enum Snapshot {
         let shots: [(String, Stage, Bool)] = [
             ("1-browse", .browse, false), ("1-browse-dark", .browse, true), ("2-destination", .destination, false),
             ("3-transfer", .transfer, false), ("4-result", .result, false), ("5-done", .done, false),
+            ("6-delete-only", .confirmDelete, false), ("7-review", .browse, false), ("8-suggestion", .browse, false),
         ]
         let size = NSSize(width: 1180, height: 760)
         for (name, stage, dark) in shots {
             let model = Demo.model(stage: stage)
-            let host = NSHostingView(rootView: RootView().environment(model)
+            if name == "8-suggestion" { model.focus = "s:dupes" }
+            let root: AnyView
+            if name == "7-review", let shelf = model.focusedShelf {
+                root = AnyView(ReviewSheet(session: ReviewSession(title: shelf.title, items: shelf.items, start: 3)).environment(model))
+            } else {
+                root = AnyView(RootView().environment(model))
+            }
+            let host = NSHostingView(rootView: root
                 .environment(\.controlActiveState, .key)
                 .frame(width: size.width, height: size.height))
             host.frame = NSRect(origin: .zero, size: size)
@@ -251,8 +282,8 @@ enum PlayTest {
             player = AVPlayer(playerItem: got)
         }
         player.isMuted = true
-        let size = NSSize(width: 760, height: 500)
-        let host = NSHostingView(rootView: PreviewSheet(item: item, testPlayer: player).environment(model)
+        let size = NSSize(width: 900, height: 640)
+        let host = NSHostingView(rootView: ReviewSheet(session: ReviewSession(title: "Test", items: [item], start: 0), testPlayer: player).environment(model)
             .frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -277,7 +308,7 @@ enum PlayTest {
 // MARK: - Headless check of the engine against the real library (copies, never deletes)
 
 enum SelfTest {
-    @MainActor static func run(dest: URL) {
+    @MainActor static func run(dest: URL, person: String) {
         Task { @MainActor in
             print("photos access:", PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue)
             let items = await Task.detached { LibraryService.shared.loadVideos() }.value
@@ -290,12 +321,14 @@ enum SelfTest {
                 items.filter(\.hasEdit).min { $0.bytes < $1.bytes },
             ].compactMap { $0 }
             let job = TransferJob()
-            try? FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
-            await TransferEngine.run(items: picks, dest: Volumes.folder(dest), job: job)
+            guard let prepared = try? Archive.prepare(root: dest, plan: Archive.Plan(mode: .family, person: person)) else {
+                print("can't prepare the library"); exit(1)
+            }
+            await TransferEngine.run(items: picks, root: dest, base: prepared.base, person: person, job: job)
             for r in job.records {
                 print("-", r.item.filename, r.item.isLocal ? "local" : "icloud", r.item.hasEdit ? "edited" : "", "copied:", r.copied, "verified:", r.verified, r.note)
             }
-            if let r = job.records.first(where: \.verified), let h = try? FileHandle(forUpdating: r.file) {
+            if person == "Selftest", let r = job.records.first(where: \.verified), let h = try? FileHandle(forUpdating: r.file) {
                 try? h.seek(toOffset: 1000)
                 let b = (try? h.read(upToCount: 1))?.first ?? 0
                 try? h.seek(toOffset: 1000)
@@ -304,6 +337,8 @@ enum SelfTest {
                 let v = TransferEngine.verify(r)
                 print("after flipping one bit:", v.verified ? "PASSED (bad)" : "caught", "-", v.note)
             }
+            print("thumbnails:", job.records.filter { !$0.thumb.isEmpty }.count, "of", job.records.filter(\.verified).count)
+            print("library:", prepared.info.mode, prepared.info.people, "base:", prepared.base.path)
             print("manifest:", job.manifest?.path ?? "none")
             exit(0)
         }

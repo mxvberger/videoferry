@@ -14,12 +14,13 @@ struct RootView: View {
             case .destination: DestinationView()
             case .transfer: TransferView()
             case .result: ResultView()
+            case .confirmDelete: ConfirmDeleteView()
             case .done: DoneView()
             }
         }
         .tint(Brand.accent)
         .animation(.smooth(duration: 0.28), value: model.stage)
-        .sheet(item: $m.preview) { PreviewSheet(item: $0) }
+        .sheet(item: $m.review) { ReviewSheet(session: $0) }
     }
 }
 
@@ -31,7 +32,7 @@ struct BrowseView: View {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 270, ideal: 300, max: 360)
         } detail: {
-            MonthDetail()
+            ShelfDetail()
                 .safeAreaInset(edge: .bottom, spacing: 0) { SelectionBar() }
         }
         .toolbar(removing: .sidebarToggle)
@@ -44,6 +45,11 @@ struct Sidebar: View {
     var body: some View {
         @Bindable var m = model
         List(selection: $m.focus) {
+            if !model.suggestions.isEmpty {
+                Section("Suggestions") {
+                    ForEach(model.suggestions) { SuggestionRow(shelf: $0).tag($0.id) }
+                }
+            }
             if model.sortBySize {
                 Section("Largest first") {
                     ForEach(model.sortedMonths) { MonthRow(month: $0, showYear: true).tag($0.id) }
@@ -66,6 +72,7 @@ struct SidebarHeader: View {
 
     var body: some View {
         @Bindable var m = model
+        let freeing = model.selectedBytes + model.deleteBytes
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Videos in your library")
@@ -76,12 +83,12 @@ struct SidebarHeader: View {
                     .monospacedDigit()
                     .contentTransition(.numericText())
             }
-            StorageBar(total: model.totalBytes, part: model.selectedBytes)
+            StorageBar(total: model.totalBytes, part: freeing)
             HStack {
                 Text(Fmt.videos(model.totalCount))
                 Spacer()
-                if model.selectedCount > 0 {
-                    Text("\(Fmt.bytes(model.selectedBytes)) selected").foregroundStyle(Brand.accent)
+                if freeing > 0 {
+                    Text("\(Fmt.bytes(freeing)) to free up").foregroundStyle(Brand.accent)
                 }
             }
             .font(.caption.weight(.medium))
@@ -117,45 +124,42 @@ struct StorageBar: View {
     }
 }
 
-struct MonthRow: View {
+struct SuggestionRow: View {
     @Environment(AppModel.self) private var model
-    let month: MonthGroup
-    let showYear: Bool
+    let shelf: Shelf
 
     var body: some View {
-        let state = model.state(of: month)
-        let on = state != .none
+        let marked = model.markedCount(shelf.items)
         HStack(spacing: 10) {
-            MonthCheck(state: state, title: month.title) { model.toggleMonth(month.id) }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(showYear ? month.title : month.monthName)
-                        .font(.body.weight(.medium))
-                    Spacer(minLength: 8)
-                    Text(Fmt.bytes(month.bytes))
-                        .font(.callout)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                HStack(spacing: 8) {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(.quaternary)
-                            Capsule()
-                                .fill(on ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
-                                .frame(width: max(3, geo.size.width * CGFloat(Double(month.bytes) / Double(max(model.maxMonthBytes, 1)))))
-                        }
-                    }
-                    .frame(height: 3)
-                    Text(state == .some ? "\(model.pickedCount(in: month)) of \(month.items.count)" : "\(month.items.count)")
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundStyle(state == .some ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
-                        .frame(minWidth: 24, alignment: .trailing)
-                }
+            Image(systemName: shelf.symbol ?? "sparkles")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Brand.accent)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(shelf.title).font(.body.weight(.medium))
+                Text("\(Fmt.videos(shelf.items.count)) · \(Fmt.bytes(shelf.bytes))")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
+            Spacer(minLength: 4)
+            if marked > 0 { MarkedCount(count: marked) }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
+    }
+}
+
+struct MarkedCount: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "trash.fill").foregroundStyle(Color.red)
+            Text("\(count)").foregroundStyle(Color.red)
+        }
+        .font(.caption2.weight(.semibold))
+        .monospacedDigit()
+        .help("\(Fmt.videos(count)) to delete")
     }
 }
 
@@ -185,64 +189,128 @@ struct MonthCheck: View {
     }
 }
 
-struct MonthDetail: View {
+struct MonthRow: View {
+    @Environment(AppModel.self) private var model
+    let month: MonthGroup
+    let showYear: Bool
+
+    var body: some View {
+        let state = model.state(of: month)
+        let on = state != .none
+        let marked = model.markedCount(month.items)
+        HStack(spacing: 10) {
+            MonthCheck(state: state, title: month.title) { model.toggleMonth(month.id) }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(showYear ? month.title : month.monthName)
+                        .font(.body.weight(.medium))
+                    Spacer(minLength: 8)
+                    Text(Fmt.bytes(month.bytes))
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.quaternary)
+                            Capsule()
+                                .fill(on ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
+                                .frame(width: max(3, geo.size.width * CGFloat(Double(month.bytes) / Double(max(model.maxMonthBytes, 1)))))
+                        }
+                    }
+                    .frame(height: 3)
+                    if marked > 0 { MarkedCount(count: marked) }
+                    Text(state == .some ? "\(model.pickedCount(in: month)) of \(model.movable(month.items).count)" : "\(month.items.count)")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(state == .some ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
+                        .frame(minWidth: 24, alignment: .trailing)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct ShelfDetail: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let month = model.focusedMonth {
-            let state = model.state(of: month)
+        if let shelf = model.focusedShelf {
+            let state = model.state(of: shelf.items)
+            let marked = model.markedCount(shelf.items)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    HStack(alignment: .center, spacing: 16) {
+                    HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(month.title)
+                            Text(shelf.title)
                                 .font(.system(size: 30, weight: .bold))
                             HStack(spacing: 6) {
-                                Text("\(Fmt.videos(month.items.count)) · \(Fmt.bytes(month.bytes))")
-                                if month.cloudOnly > 0 {
+                                Text("\(Fmt.videos(shelf.items.count)) · \(Fmt.bytes(shelf.bytes))")
+                                if shelf.cloudOnly > 0 {
                                     Text("·")
-                                    Label("\(month.cloudOnly) in iCloud only", systemImage: "icloud")
+                                    Label("\(shelf.cloudOnly) in iCloud only", systemImage: "icloud")
                                         .labelStyle(.titleAndIcon)
                                 }
                                 if state == .some {
                                     Text("·")
-                                    Text("\(model.pickedCount(in: month)) of \(month.items.count) selected")
+                                    Text("\(model.pickedCount(shelf.items)) of \(model.movable(shelf.items).count) selected")
                                         .foregroundStyle(Brand.accent)
+                                }
+                                if marked > 0 {
+                                    Text("·")
+                                    Text("\(marked) to delete").foregroundStyle(.red)
                                 }
                             }
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        Button { model.startReview(shelf) } label: {
+                            Label("Review", systemImage: "play.rectangle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .help("Watch them one by one and decide: keep, move or delete")
                         switch state {
                         case .all:
-                            Button { model.toggleMonth(month.id) } label: {
+                            Button { model.toggleAll(shelf.items) } label: {
                                 Label("Selected", systemImage: "checkmark.circle.fill")
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                         case .some:
-                            Button { model.toggleMonth(month.id) } label: {
-                                Label("Select all \(month.items.count)", systemImage: "checkmark.circle")
+                            Button { model.toggleAll(shelf.items) } label: {
+                                Label("Select all \(model.movable(shelf.items).count)", systemImage: "checkmark.circle")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.large)
                         case .none:
-                            Button { model.toggleMonth(month.id) } label: {
-                                Label("Select month", systemImage: "plus.circle")
+                            Button { model.toggleAll(shelf.items) } label: {
+                                Label(shelf.isMonth ? "Select month" : "Select all", systemImage: "plus.circle")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.large)
+                            .disabled(model.movable(shelf.items).isEmpty)
                         }
                     }
-                    Text("Tick the circle on a video to add it or leave it out. Click a video to play it.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let note = shelf.note {
+                            Text(note).font(.callout.weight(.medium))
+                        }
+                        Text("Circle: move to the drive. Trash: delete without a copy. Click a video to watch it.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 10)], spacing: 10) {
-                        ForEach(month.items) { item in
+                        ForEach(shelf.items) { item in
                             let on = model.picked.contains(item.id)
-                            ThumbCell(item: item, selected: on, dimmed: state == .some && !on,
-                                      onOpen: { model.preview = item }, onToggle: { model.toggleVideo(item.id) })
+                            let gone = model.marked.contains(item.id)
+                            ThumbCell(item: item, selected: on, marked: gone, dimmed: state == .some && !on && !gone,
+                                      onOpen: { model.startReview(shelf, at: item) },
+                                      onToggle: { model.toggleVideo(item.id) },
+                                      onDelete: { model.toggleDelete(item) })
                         }
                     }
                 }
@@ -261,23 +329,33 @@ struct MonthDetail: View {
 struct ThumbCell: View {
     let item: VideoItem
     let selected: Bool
+    var marked = false
     var dimmed = false
     var onOpen: () -> Void = {}
     var onToggle: () -> Void = {}
+    var onDelete: () -> Void = {}
     @State private var hover = false
 
     var body: some View {
-        // Two sibling buttons: the circle toggles, the rest of the picture plays.
+        // Sibling buttons: the circle moves, the trash deletes, the rest of the picture plays.
         ZStack(alignment: .topTrailing) {
             Button(action: onOpen) { picture }
                 .buttonStyle(.plain)
             Button(action: onToggle) { circle }
                 .buttonStyle(.plain)
-                .help(selected ? "Leave this video out" : "Add this video")
+                .help(selected ? "Don't move this video" : "Move this video to the drive")
+        }
+        .overlay(alignment: .bottomLeading) {
+            if marked || (hover && !item.isFavorite) {
+                Button(action: onDelete) { trash }
+                    .buttonStyle(.plain)
+                    .help(marked ? "Don't delete" : "Delete without a copy")
+            }
         }
         .scaleEffect(hover ? 1.02 : 1)
         .shadow(color: .black.opacity(hover ? 0.18 : 0), radius: 10, y: 4)
         .animation(.smooth(duration: 0.18), value: hover)
+        .animation(.smooth(duration: 0.18), value: marked)
         .onHover { hover = $0 }
         .background {
             if ClickTest.active {
@@ -285,10 +363,11 @@ struct ThumbCell: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Video, \(Fmt.duration(item.duration)), \(Fmt.day.string(from: item.date)), \(selected ? "selected" : "not selected")")
+        .accessibilityLabel("Video, \(Fmt.duration(item.duration)), \(Fmt.day.string(from: item.date)), \(marked ? "to delete" : selected ? "to move" : "stays in Photos")")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default) { onOpen() }
-        .accessibilityAction(named: selected ? "Leave out" : "Add", onToggle)
+        .accessibilityAction(named: selected ? "Don't move" : "Move", onToggle)
+        .accessibilityAction(named: marked ? "Don't delete" : "Delete", onDelete)
     }
 
     private var picture: some View {
@@ -307,18 +386,19 @@ struct ThumbCell: View {
                     .padding(7)
             }
             .overlay(alignment: .topLeading) {
-                if !item.isLocal {
-                    Image(systemName: "icloud.fill")
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.4), radius: 2)
-                        .padding(8)
+                HStack(spacing: 5) {
+                    if item.isFavorite { Image(systemName: "heart.fill") }
+                    if !item.isLocal { Image(systemName: "icloud.fill") }
                 }
+                .font(.caption)
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 2)
+                .padding(8)
             }
-            .opacity(dimmed && !hover ? 0.55 : 1)
+            .opacity(marked && !hover ? 0.45 : dimmed && !hover ? 0.55 : 1)
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(selected ? Brand.accent : Color.primary.opacity(0.06), lineWidth: selected ? 2 : 1)
+                    .strokeBorder(marked ? Color.red : selected ? Brand.accent : Color.primary.opacity(0.06), lineWidth: marked || selected ? 2 : 1)
             }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
@@ -338,6 +418,27 @@ struct ThumbCell: View {
         }
         .font(.system(size: 20))
         .frame(width: 38, height: 38)
+        .contentShape(Rectangle())
+    }
+
+    private var trash: some View {
+        Group {
+            if marked {
+                Label("Delete", systemImage: "trash.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.red, in: Capsule())
+            } else {
+                Image(systemName: "trash")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(.black.opacity(0.55), in: Circle())
+            }
+        }
+        .padding(7)
         .contentShape(Rectangle())
     }
 }
@@ -370,25 +471,25 @@ struct SelectionBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let moves = model.selectedCount, deletes = model.deleteCount
+        let nothing = moves == 0 && deletes == 0
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.selectedCount == 0 ? "Nothing selected yet" : "\(Fmt.videos(model.selectedCount)) selected")
+                Text(nothing ? "Nothing selected yet" : headline(moves, deletes))
                     .font(.headline)
-                Text(model.selectedCount == 0
-                     ? "Tick whole months or single videos."
-                     : "\(model.selectedMonths.count) \(model.selectedMonths.count == 1 ? "month" : "months") · \(Fmt.bytes(model.selectedBytes))")
+                Text(nothing ? "Tick whole months or single videos. The trash deletes without a copy." : detail(moves, deletes))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
             Spacer()
-            Button { model.goToDestination() } label: {
+            Button { model.continueFromBrowse() } label: {
                 Text("Continue").frame(minWidth: 110)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
-            .disabled(model.selectedCount == 0)
+            .disabled(nothing)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -397,6 +498,21 @@ struct SelectionBar: View {
         .shadow(color: .black.opacity(0.12), radius: 20, y: 8)
         .padding(.horizontal, 20)
         .padding(.bottom, 18)
+    }
+
+    private func headline(_ moves: Int, _ deletes: Int) -> String {
+        [moves > 0 ? "\(Fmt.videos(moves)) to move" : nil, deletes > 0 ? "\(deletes) to delete" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func detail(_ moves: Int, _ deletes: Int) -> String {
+        var parts: [String] = []
+        if moves > 0 {
+            let n = model.selectedMonths.count
+            parts.append("\(n) \(n == 1 ? "month" : "months") · \(Fmt.bytes(model.selectedBytes)) to the drive")
+        }
+        if deletes > 0 { parts.append("\(Fmt.bytes(model.deleteBytes)) deleted without a copy") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -414,58 +530,5 @@ struct PlayerView: NSViewRepresentable {
 
     func updateNSView(_ view: AVPlayerView, context: Context) {
         if view.player !== player { view.player = player }
-    }
-}
-
-struct PreviewSheet: View {
-    let item: VideoItem
-    var testPlayer: AVPlayer? = nil
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Color.black
-                if let player {
-                    PlayerView(player: player)
-                } else if model.isDemo {
-                    Demo.placeholder(for: item.id)
-                } else {
-                    ProgressView().controlSize(.large).tint(.white)
-                }
-            }
-            .frame(minWidth: 760, minHeight: 428)
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Fmt.day.string(from: item.date)).font(.headline)
-                    Text("\(Fmt.duration(item.duration)) · \(Fmt.bytes(item.bytes))\(item.isLocal ? "" : " · in iCloud")")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("Move this video", isOn: Binding(get: { model.picked.contains(item.id) },
-                                                         set: { model.setVideo(item.id, $0) }))
-                    .toggleStyle(.checkbox)
-                    .controlSize(.large)
-                    .padding(.trailing, 12)
-                Button("Done") { dismiss() }
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(16)
-        }
-        .onAppear {
-            if let testPlayer { player = testPlayer; return }
-            guard !model.isDemo else { return }
-            LibraryService.shared.playerItem(item.id) { playerItem in
-                guard let playerItem else { return }
-                let p = AVPlayer(playerItem: playerItem)
-                player = p
-                p.play()
-            }
-        }
-        .onDisappear { player?.pause() }
     }
 }

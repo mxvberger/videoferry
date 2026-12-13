@@ -5,14 +5,17 @@ import Photos
 /// Copy, verify, record. Every file is hashed (SHA-256) while it streams out of Photos,
 /// then read back from the drive, bypassing the cache, and compared.
 enum TransferEngine {
-    static func run(items: [VideoItem], dest: Destination, job: TransferJob) async {
-        let folder = dest.folder
+    /// `root` is the library folder (logs, settings); `base` is where this person's timeline starts.
+    static func run(items: [VideoItem], deletes: [VideoItem] = [], root: URL, base: URL, person: String, job: TransferJob) async {
         // Keep the Mac awake and out of App Nap while copying; iCloud downloads can take hours.
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying videos")
         defer { ProcessInfo.processInfo.endActivity(activity) }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let known = Manifest.knownFiles(in: folder)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let known = Manifest.knownFiles(in: root)
         var owners = known.mapValues(\.uuid)   // file path -> video that owns it (earlier runs + this run)
+        // checked files by content: an identical video already in the library is stored once
+        var twins: [String: URL] = [:]
+        for (path, k) in known where FileManager.default.fileExists(atPath: path) { twins[k.sha] = twins[k.sha] ?? URL(fileURLWithPath: path) }
         let bytesTotal = items.reduce(0) { $0 + $1.bytes }
         await MainActor.run {
             job.total = items.count
@@ -22,24 +25,25 @@ enum TransferEngine {
         }
 
         var records: [CopyRecord] = []
-        var base: Int64 = 0
+        var offset: Int64 = 0
         for item in items {
             while await MainActor.run(body: { job.paused && !job.cancelled }) {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             if await MainActor.run(body: { job.cancelled }) { break }
             await MainActor.run { job.current = item.filename }
-            let start = base
-            let target = targetFile(for: item, in: folder, owners: owners)
-            let record = await copyOne(item, to: target, known: known) { written in
+            let start = offset
+            let target = targetFile(for: item, in: base, owners: owners)
+            let record = await copyOne(item, to: target, known: known, twins: twins) { written in
                 Task { @MainActor in job.bytesDone = start + written }
             }
-            owners[record.file.path] = item.id
+            if owners[record.file.path] == nil || record.file == target { owners[record.file.path] = item.id }
             if let e = record.editedFile { owners[e.path] = item.id }
-            base += item.bytes
+            if record.copied, !record.sha.isEmpty { twins[record.sha] = twins[record.sha] ?? record.file }
+            offset += item.bytes
             records.append(record)
             let snapshot = records
-            let doneBytes = base
+            let doneBytes = offset
             await MainActor.run {
                 job.records = snapshot
                 job.done = snapshot.count
@@ -47,8 +51,8 @@ enum TransferEngine {
             }
         }
 
-        let manifest = folder.appendingPathComponent("videoferry-manifest-\(Fmt.runStamp(Date())).csv")
-        Manifest.write(records, to: manifest)
+        let manifest = root.appendingPathComponent("videoferry-manifest-\(Fmt.runStamp(Date())).csv")
+        Manifest.write(records, deletes: deletes, root: root, person: person, to: manifest)
         await MainActor.run {
             job.phase = .verifying
             job.verified = 0
@@ -61,7 +65,14 @@ enum TransferEngine {
             let n = checked
             await MainActor.run { job.verified = n }
         }
-        Manifest.write(records, to: manifest)
+        // Still frames for the library, made from the checked copy on the drive.
+        for i in records.indices where records[i].verified {
+            let source = records[i].editedFile ?? records[i].file
+            let sha = records[i].editedFile == nil ? records[i].sha : records[i].editedSha
+            let out = Archive.thumbsFolder(root).appendingPathComponent(Thumbs.name(forSha: sha))
+            if await Thumbs.make(from: source, to: out) { records[i].thumb = Archive.relative(out, to: root) }
+        }
+        Manifest.write(records, deletes: deletes, root: root, person: person, to: manifest)
         let final = records
         await MainActor.run {
             job.records = final
@@ -82,7 +93,14 @@ enum TransferEngine {
         return file
     }
 
-    static func copyOne(_ item: VideoItem, to file: URL, known: [String: Manifest.KnownFile], progress: @escaping @Sendable (Int64) -> Void) async -> CopyRecord {
+    /// An identical, already checked file elsewhere in the library (another person's copy of the same video).
+    static func twin(of sha: String, size: Int64, besides file: URL, in twins: [String: URL]) -> URL? {
+        guard !sha.isEmpty, let t = twins[sha], t.path != file.path, FileStat.size(t) == size else { return nil }
+        return t
+    }
+
+    static func copyOne(_ item: VideoItem, to file: URL, known: [String: Manifest.KnownFile], twins: [String: URL] = [:],
+                        progress: @escaping @Sendable (Int64) -> Void) async -> CopyRecord {
         let monthFolder = file.deletingLastPathComponent()
         var rec = CopyRecord(item: item, file: file)
         do {
@@ -113,10 +131,19 @@ enum TransferEngine {
                 rec.note = "Size on the drive differs from Photos"
                 return rec
             }
+            // Reuse another copy only if it still reads back identical; a damaged twin never replaces a good fresh copy.
+            if let t = twin(of: rec.sha, size: FileStat.size(file), besides: file, in: twins), (try? Hashing.sha256(of: t)) == rec.sha {
+                try? FileManager.default.removeItem(at: file)   // the fresh copy; the library already holds this exact video
+                rec.file = t
+                rec.note = "Already in the library"
+            }
         }
-        try? FileManager.default.setAttributes([.modificationDate: item.date, .creationDate: item.date], ofItemAtPath: file.path)
+        if rec.file == file {
+            try? FileManager.default.setAttributes([.modificationDate: item.date, .creationDate: item.date], ofItemAtPath: file.path)
+        }
 
         if item.hasEdit, let edited = resources.first(where: { $0.type == .fullSizeVideo }) {
+            // always in this person's own folder, even when the original is stored once under someone else's
             let editedFile = monthFolder.appendingPathComponent(item.editedName(for: file.lastPathComponent))
             rec.editedFile = editedFile
             if let k = known[editedFile.path], k.uuid == item.id, FileStat.size(editedFile) > 0 {
@@ -227,40 +254,75 @@ enum FileStat {
     }
 }
 
-/// One CSV per run in the destination folder. Same columns as the command-line tool.
+/// One CSV per run in the library folder. The first 11 columns are the command-line tool's; the rest feed the library:
+/// paths relative to the library, whose videos, what Photos knew (favourite, albums, place) and the thumbnail.
 enum Manifest {
-    static let fields = ["uuid", "date", "month", "file", "sha256", "edited_file", "edited_sha256", "bytes", "copied", "verified", "note"]
+    static let cliFields = ["uuid", "date", "month", "file", "sha256", "edited_file", "edited_sha256", "bytes", "copied", "verified", "note"]
+    static let fields = cliFields + ["path", "edited_path", "person", "action", "name", "duration", "favorite", "albums",
+                                     "latitude", "longitude", "width", "height", "thumb"]
 
-    static func write(_ records: [CopyRecord], to url: URL) {
-        var lines = [fields.joined(separator: ",")]
+    static func isLog(_ name: String) -> Bool { name.hasPrefix("videoferry-manifest-") && name.hasSuffix(".csv") }
+
+    static func logs(in folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter(isLog).sorted()
+    }
+
+    static func columns(_ header: [String]) -> [String: Int] {
+        Dictionary(header.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func write(_ records: [CopyRecord], deletes: [VideoItem] = [], root: URL, person: String, to url: URL) {
         let iso = ISO8601DateFormatter()
-        for r in records {
-            let row = [r.item.id, iso.string(from: r.item.date), r.item.monthKey, r.file.path, r.sha,
-                       r.editedFile?.path ?? "", r.editedSha, String(r.item.bytes),
-                       r.copied ? "yes" : "no", r.verified ? "yes" : "no", r.note]
-            lines.append(row.map(escape).joined(separator: ","))
+        func meta(_ i: VideoItem) -> [String] {
+            [i.filename, String(format: "%.2f", i.duration), i.isFavorite ? "yes" : "no", i.albums.joined(separator: " | "),
+             i.latitude.map { String(format: "%.6f", $0) } ?? "", i.longitude.map { String(format: "%.6f", $0) } ?? "",
+             i.width > 0 ? String(i.width) : "", i.height > 0 ? String(i.height) : ""]
         }
-        try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        var rows = [fields]
+        for r in records {
+            rows.append([r.item.id, iso.string(from: r.item.date), r.item.monthKey, r.file.path, r.sha,
+                         r.editedFile?.path ?? "", r.editedSha, String(r.item.bytes),
+                         r.copied ? "yes" : "no", r.verified ? "yes" : "no", r.note,
+                         Archive.relative(r.file, to: root), r.editedFile.map { Archive.relative($0, to: root) } ?? "",
+                         person, "move"] + meta(r.item) + [r.thumb])
+        }
+        for d in deletes {
+            rows.append([d.id, iso.string(from: d.date), d.monthKey, "", "", "", "", String(d.bytes), "no", "no", "Deleted without a copy",
+                         "", "", person, "delete"] + meta(d) + [""])
+        }
+        try? writeRows(rows, to: url)
+    }
+
+    static func writeRows(_ rows: [[String]], to url: URL) throws {
+        let text = rows.map { $0.map(escape).joined(separator: ",") }.joined(separator: "\n") + "\n"
+        try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
     struct KnownFile: Equatable, Sendable { let uuid: String; let sha: String }
 
     /// file path -> (video, source hash) for files earlier runs verified. Lets a run resume,
     /// and protects those files from being overwritten by a different video.
+    /// Paths are resolved against `folder`, so logs from another drive name or the mirror still match.
     static func knownFiles(in folder: URL) -> [String: KnownFile] {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [:] }
         var known: [String: KnownFile] = [:]
-        for name in names.sorted() where name.hasPrefix("videoferry-manifest-") && name.hasSuffix(".csv") {
+        for name in logs(in: folder) {
             guard let text = try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) else { continue }
             let rows = parse(text)
             guard let header = rows.first else { continue }
-            let col = Dictionary(header.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            let col = columns(header)
             for row in rows.dropFirst() {
                 func v(_ k: String) -> String { col[k].flatMap { $0 < row.count ? row[$0] : nil } ?? "" }
                 let ok = v("verified") == "yes"
-                for (f, s) in [(v("file"), v("sha256")), (v("edited_file"), v("edited_sha256"))] where !f.isEmpty {
-                    if ok, !s.isEmpty { known[f] = KnownFile(uuid: v("uuid"), sha: s) }
-                    else if known[f]?.uuid == v("uuid") { known.removeValue(forKey: f) }
+                for (fk, pk, sk) in [("file", "path", "sha256"), ("edited_file", "edited_path", "edited_sha256")] {
+                    guard let url = Archive.resolve(file: v(fk), path: v(pk), root: folder) else { continue }
+                    let f = url.path, s = v(sk)
+                    if ok, !s.isEmpty {
+                        // a second video stored as the same file (identical content) never takes it over
+                        if let old = known[f], old.sha == s, old.uuid != v("uuid") { continue }
+                        known[f] = KnownFile(uuid: v("uuid"), sha: s)
+                    } else if known[f]?.uuid == v("uuid") {
+                        known.removeValue(forKey: f)
+                    }
                 }
             }
         }

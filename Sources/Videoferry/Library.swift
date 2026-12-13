@@ -24,6 +24,14 @@ final class LibraryService: @unchecked Sendable {
         options.includeHiddenAssets = false
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let result = PHAsset.fetchAssets(with: .video, options: options)
+        // Album names, so the library on the drive keeps them after the videos leave Photos.
+        var albums: [String: [String]] = [:]
+        let videosOnly = PHFetchOptions()
+        videosOnly.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil).enumerateObjects { album, _, _ in
+            guard let title = album.localizedTitle, !title.isEmpty else { return }
+            PHAsset.fetchAssets(in: album, options: videosOnly).enumerateObjects { a, _, _ in albums[a.localIdentifier, default: []].append(title) }
+        }
         var items: [VideoItem] = []
         var map: [String: PHAsset] = [:]
         result.enumerateObjects { asset, _, _ in
@@ -41,7 +49,13 @@ final class LibraryService: @unchecked Sendable {
                 filename: original.originalFilename,
                 isLocal: local,
                 hasEdit: edited != nil && original.type == .video,
-                editExtension: editExt.isEmpty ? "mov" : editExt))
+                editExtension: editExt.isEmpty ? "mov" : editExt,
+                isFavorite: asset.isFavorite,
+                albums: (albums[asset.localIdentifier] ?? []).sorted(),
+                latitude: asset.location?.coordinate.latitude,
+                longitude: asset.location?.coordinate.longitude,
+                width: asset.pixelWidth,
+                height: asset.pixelHeight))
             map[asset.localIdentifier] = asset
         }
         lock.lock(); assets = map; lock.unlock()

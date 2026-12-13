@@ -6,13 +6,25 @@ Move videos from Apple Photos to a drive, month by month. Every copy is checked 
 
 ## What it does
 
-1. Shows your videos by month, with how much space each month takes. Sort by date or by size.
-2. You tick the months to move, then leave out any single video with its circle, or tick single videos alone. Click any video to watch it.
-3. You pick your drive. videoferry checks that everything fits.
-4. It copies each video, downloading it from iCloud if needed, then reads every copy back from the drive and compares it with the original, bit for bit.
-5. Only then can you remove the videos from Photos. macOS asks you to confirm. Removed videos stay in Recently Deleted for 30 days.
+1. Shows your videos by month, with how much space each month takes. Sort by date or by size. Suggestions point at short clips, possible duplicates and the biggest videos.
+2. For each video you decide: keep it in Photos, move it to the drive (the circle), or delete it without a copy (the trash). Tick a whole month at once. Favourites can't be deleted without a copy.
+3. Review plays the videos one by one: press K to keep, M to move, D to delete.
+4. You pick your drive and whose videos these are. videoferry checks that everything fits.
+5. It copies each video, downloading it from iCloud if needed, then reads every copy back from the drive and compares it with the original, bit for bit.
+6. Only then can you remove the videos from Photos, together with the ones marked for deletion. macOS asks you to confirm. Removed videos stay in Recently Deleted for 30 days.
 
-Videos land on the drive as `videoferry/2026/2026-08/2026-08-14_183012_IMG_4417.MOV`, sorted by year and month. Edited videos get their edited version too.
+### The library on the drive
+
+A drive holds one library, for one person or for several:
+
+```
+videoferry/2026/2026-08/2026-08-14_183012_IMG_4417.MOV          one person
+videoferry/Sam/2026/2026-08/2026-08-14_183012_IMG_4417.MOV      several people, each with their own folder
+```
+
+A library for one person can become one for several later; the existing videos move into their owner's folder. The same video in two people's libraries is stored once. Edited videos get their edited version too. Videos stay plain files in plain folders, playable on any device.
+
+Each run leaves a log (`videoferry-manifest-*.csv`) with what Photos knew: date, albums, favourite, place. Thumbnails go into the hidden `.videoferry` folder.
 
 videoferry works only with your own library. Videos in shared iCloud albums are left alone: they don't use your iCloud storage, and removing them would remove them for everyone in the album.
 
@@ -35,10 +47,10 @@ videoferry runs only on your Mac. It sends nothing anywhere. It reads Photos thr
 
 ```
 swift build                     # debug build (use Xcode's toolchain: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer)
-swift test                      # unit tests: log file, resume, naming, verifier, space checks
+swift test                      # unit tests: log file, resume, naming, verifier, space checks, library layout, choices
 ./scripts/build-app.sh          # dist/videoferry.app + zip, universal, ad-hoc signed
 .build/debug/Videoferry --snapshot <dir>   # renders every screen with demo data to PNG
-.build/debug/Videoferry --selftest <dir>   # copies and verifies 3 real videos, never deletes
+.build/debug/Videoferry --selftest <dir> [name]   # copies and verifies 3 real videos into a library, never deletes
 .build/debug/Videoferry --playtest photos <png>   # opens a real video in the preview player offscreen
 .build/debug/Videoferry --clicktest        # clicks the browse screen offscreen: circles, months, player
 ```

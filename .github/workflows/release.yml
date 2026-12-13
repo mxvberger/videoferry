@@ -43,6 +43,6 @@ jobs:
           ditto -x -k videoferry-*.zip .
           file videoferry.app/Contents/MacOS/videoferry
           videoferry.app/Contents/MacOS/videoferry --snapshot shots
-          ls shots | wc -l | grep -q 6
+          test "$(ls shots | wc -l | tr -d " ")" -ge 9
           videoferry.app/Contents/MacOS/videoferry --clicktest | tee clicks.txt
           grep -q "CLICKTEST OK" clicks.txt
