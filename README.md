@@ -2,7 +2,7 @@
 
 Videos fill up iCloud. videoferry moves them from Apple Photos to a drive you own, checks every copy, and only then removes them from Photos. The drive becomes a video library you can browse and watch like Photos, without iCloud.
 
-A free Mac app. It runs only on your Mac.
+A free, open-source Mac app. It runs only on your Mac.
 
 ![Choosing videos to move](docs/screenshot-browse.png)
 
@@ -73,6 +73,6 @@ swift test                      # unit tests: log, resume, naming, verifier, spa
 
 Pushing a tag `v*` builds the app on GitHub Actions, tests it on an Intel Mac, and attaches the zip to a release.
 
-## Licence
+## Open source
 
-MIT
+videoferry is open source under the MIT licence: anyone can use, change and share it. Bug reports and pull requests are welcome.
