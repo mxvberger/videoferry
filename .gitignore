@@ -1,0 +1,4 @@
+__pycache__/
+*.part
+videoferry-manifest-*.csv
+.DS_Store
