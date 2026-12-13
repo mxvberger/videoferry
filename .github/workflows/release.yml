@@ -44,3 +44,5 @@ jobs:
           file videoferry.app/Contents/MacOS/videoferry
           videoferry.app/Contents/MacOS/videoferry --snapshot shots
           ls shots | wc -l | grep -q 6
+          videoferry.app/Contents/MacOS/videoferry --clicktest | tee clicks.txt
+          grep -q "CLICKTEST OK" clicks.txt

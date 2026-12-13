@@ -15,6 +15,10 @@ enum Entry {
             PlayTest.run(video: URL(fileURLWithPath: args[i + 1]), out: URL(fileURLWithPath: args[i + 2]))
             return
         }
+        if args.contains("--clicktest") {
+            ClickTest.run()
+            return
+        }
         if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
             SelfTest.run(dest: URL(fileURLWithPath: args[i + 1]))
             return
@@ -81,7 +85,9 @@ enum Demo {
             }
         }
         m.months = AppModel.group(items)
-        m.selected = ["2026-08", "2026-07", "2026-10"]
+        let demoPick: Set<String> = ["2026-08", "2026-07", "2026-10"]
+        m.picked = Set(items.filter { demoPick.contains($0.monthKey) }.map(\.id))
+        m.picked.subtract(["demo-2026-8-3", "demo-2026-8-11"])
         m.focus = "2026-08"
         m.volumes = [
             Destination(id: "/Volumes/Samsung T7", name: "Samsung T7", folder: URL(fileURLWithPath: "/Volumes/Samsung T7/videoferry"),
@@ -109,6 +115,68 @@ enum Demo {
         m.removed = stage == .done
         m.stage = stage
         return m
+    }
+}
+
+// MARK: - Offscreen clicks on the browse screen with demo data: circle toggles, picture plays
+
+enum ClickTest {
+    @MainActor static func run() {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let model = Demo.model(stage: .browse)
+        let size = NSSize(width: 1180, height: 760)
+        let host = NSHostingView(rootView: RootView().environment(model).frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = KeyWindow(contentRect: host.frame, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.orderBack(nil)
+        pump(0.8)
+        // Points from the top left of the 1180 x 798 snapshot of this screen.
+        let circle = NSPoint(x: 466, y: 200), picture = NSPoint(x: 406, y: 259), augustBox = NSPoint(x: 22, y: 382)
+        var ok = true
+        func check(_ label: String, _ pass: Bool) { print("\(pass ? "ok  " : "FAIL") \(label)"); ok = ok && pass }
+
+        let start = model.selectedCount
+        click(window, host, circle)
+        check("circle leaves the video out (\(start) -> \(model.selectedCount))", model.selectedCount == start - 1 && model.preview == nil)
+        click(window, host, circle)
+        check("circle adds it back (\(model.selectedCount))", model.selectedCount == start && model.preview == nil)
+        click(window, host, picture)
+        check("picture opens the player, selection unchanged", model.preview != nil && model.selectedCount == start)
+        model.preview = nil
+        pump(0.5)
+        let aug = model.months.first { $0.id == "2026-08" }!
+        click(window, host, augustBox)
+        check("partly ticked month box fills the month (\(model.selectedCount))", model.state(of: aug) == .all && model.selectedCount == start + 2)
+        click(window, host, augustBox)
+        check("full month box empties it (\(model.selectedCount))", model.state(of: aug) == .none && model.selectedCount == start + 2 - 29)
+        check("box clicks never open the player", model.preview == nil)
+        print(ok ? "CLICKTEST OK" : "CLICKTEST FAILED")
+    }
+
+    @MainActor static func click(_ window: NSWindow, _ host: NSView, _ topLeft: NSPoint) {
+        let p = host.convert(host.isFlipped ? topLeft : NSPoint(x: topLeft.x, y: host.bounds.height - topLeft.y), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
+        // Straight to the window: works the same for a bare binary and the app bundle.
+        window.sendEvent(down)
+        pump(0.05)
+        window.sendEvent(up)
+        pump(0.4)
+    }
+
+    static func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    /// Acts as the front window, so the first click counts like it does for a person using the app.
+    final class KeyWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
     }
 }
 
@@ -179,6 +247,7 @@ enum PlayTest {
             .frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.orderBack(nil)

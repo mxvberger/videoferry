@@ -149,7 +149,7 @@ final class EngineTests: XCTestCase {
         let m = AppModel()
         let big = video("A", bytes: 5 * 1_073_741_824, edit: true)
         m.months = AppModel.group([big, video("B", date: "2025-01-02T10:00:00Z", bytes: 1000)])
-        m.selected = [big.monthKey]
+        m.toggleMonth(big.monthKey)
         XCTAssertEqual(m.neededBytes, Int64(Double(10 * 1_073_741_824) * 1.05), "edited versions count twice")
         m.destination = Destination(id: "d", name: "Stick", folder: dir, free: 1 << 40, capacity: 1 << 40, format: "MS-DOS (FAT32)", isVolume: true)
         XCTAssertNotNil(m.fitProblem?.range(of: "FAT32"))
@@ -167,9 +167,41 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(months.map { $0.items.count }.reduce(0, +), 3)
         let m = AppModel()
         m.months = months
-        m.toggle(items[2].monthKey)
+        m.toggleMonth(items[2].monthKey)
         XCTAssertEqual(m.selectedBytes, months.first { $0.id == items[2].monthKey }!.bytes)
         XCTAssertEqual(m.selectedItems.map(\.date), m.selectedItems.map(\.date).sorted(), "copies run oldest first")
+    }
+
+    @MainActor func testSingleVideosCanBeLeftOutOrAddedAlone() {
+        let jan = [video("a", date: "2025-01-10T10:00:00Z", bytes: 10), video("b", date: "2025-01-11T10:00:00Z", bytes: 20),
+                   video("c", date: "2025-01-12T10:00:00Z", bytes: 40)]
+        let dec = video("d", date: "2024-12-05T10:00:00Z", bytes: 80)
+        let m = AppModel()
+        m.months = AppModel.group(jan + [dec])
+        let janMonth = m.months.first { $0.id == "2025-01" }!
+        let decMonth = m.months.first { $0.id == "2024-12" }!
+
+        m.toggleMonth("2025-01")
+        XCTAssertEqual(m.state(of: janMonth), .all)
+        m.toggleVideo(jan[1].id)                                   // leave b out
+        XCTAssertEqual(m.state(of: janMonth), .some)
+        XCTAssertEqual(m.selectedItems.map(\.id), [jan[0].id, jan[2].id], "b stays in Photos")
+        XCTAssertEqual(m.selectedBytes, 50)
+        XCTAssertEqual(m.selectedCount, 2)
+        XCTAssertEqual(m.pickedCount(in: janMonth), 2)
+
+        m.toggleMonth("2025-01")                                   // partly ticked month fills up
+        XCTAssertEqual(m.state(of: janMonth), .all)
+        m.toggleMonth("2025-01")                                   // full month empties
+        XCTAssertEqual(m.state(of: janMonth), .none)
+        XCTAssertEqual(m.selectedCount, 0)
+
+        m.toggleVideo(dec.id)                                      // one video without its month
+        XCTAssertEqual(m.state(of: decMonth), .all)
+        m.toggleVideo(jan[2].id)
+        XCTAssertEqual(m.selectedMonths.map(\.id), ["2025-01", "2024-12"])
+        XCTAssertEqual(m.selectedItems.map(\.id), [dec.id, jan[2].id], "copies run oldest first")
+        XCTAssertEqual(m.neededBytes, Int64(Double(120) * 1.05))
     }
 
     func testDurationAndCounts() {

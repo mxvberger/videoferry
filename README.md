@@ -7,7 +7,7 @@ Move videos from Apple Photos to a drive, month by month. Every copy is checked 
 ## What it does
 
 1. Shows your videos by month, with how much space each month takes. Sort by date or by size.
-2. You tick the months to move. Click any video to watch it.
+2. You tick the months to move, then leave out any single video with its circle, or tick single videos alone. Click any video to watch it.
 3. You pick your drive. videoferry checks that everything fits.
 4. It copies each video, downloading it from iCloud if needed, then reads every copy back from the drive and compares it with the original, bit for bit.
 5. Only then can you remove the videos from Photos. macOS asks you to confirm. Removed videos stay in Recently Deleted for 30 days.
@@ -40,6 +40,7 @@ swift test                      # unit tests: log file, resume, naming, verifier
 .build/debug/Videoferry --snapshot <dir>   # renders every screen with demo data to PNG
 .build/debug/Videoferry --selftest <dir>   # copies and verifies 3 real videos, never deletes
 .build/debug/Videoferry --playtest photos <png>   # opens a real video in the preview player offscreen
+.build/debug/Videoferry --clicktest        # clicks the browse screen offscreen: circles, months, player
 ```
 
 Pushing a tag `v*` builds the app on GitHub Actions and attaches the zip to a release.

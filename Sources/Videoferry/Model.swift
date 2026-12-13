@@ -89,7 +89,8 @@ final class TransferJob {
 final class AppModel {
     var stage: Stage = .loading
     var months: [MonthGroup] = []
-    var selected: Set<String> = []
+    /// Ids of the videos to move. Ticking a month adds all of its videos; each one can then be left out.
+    var picked: Set<String> = []
     var focus: String?
     var sortBySize = false
     var preview: VideoItem?
@@ -104,10 +105,11 @@ final class AppModel {
     var totalBytes: Int64 { months.reduce(0) { $0 + $1.bytes } }
     var totalCount: Int { months.reduce(0) { $0 + $1.items.count } }
     var maxMonthBytes: Int64 { months.map(\.bytes).max() ?? 1 }
-    var selectedMonths: [MonthGroup] { months.filter { selected.contains($0.id) } }
-    var selectedItems: [VideoItem] { selectedMonths.flatMap(\.items).sorted { $0.date < $1.date } }
-    var selectedBytes: Int64 { selectedMonths.reduce(0) { $0 + $1.bytes } }
-    var selectedCount: Int { selectedMonths.reduce(0) { $0 + $1.items.count } }
+    /// Months with at least one picked video.
+    var selectedMonths: [MonthGroup] { months.filter { pickedCount(in: $0) > 0 } }
+    var selectedItems: [VideoItem] { months.flatMap(\.items).filter { picked.contains($0.id) }.sorted { $0.date < $1.date } }
+    var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.bytes } }
+    var selectedCount: Int { selectedItems.count }
     var focusedMonth: MonthGroup? { months.first { $0.id == focus } ?? months.first }
     var sortedMonths: [MonthGroup] { sortBySize ? months.sorted { $0.bytes > $1.bytes } : months }
     var years: [Int] { Array(Set(months.map(\.year))).sorted(by: >) }
@@ -142,7 +144,8 @@ final class AppModel {
         stage = .loading
         let items = await Task.detached(priority: .userInitiated) { LibraryService.shared.loadVideos() }.value
         months = Self.group(items)
-        selected = selected.filter { id in months.contains { $0.id == id } }
+        let ids = Set(months.flatMap(\.items).map(\.id))
+        picked = picked.intersection(ids)
         if focus == nil || !months.contains(where: { $0.id == focus }) { focus = months.first?.id }
         stage = .browse
     }
@@ -156,8 +159,26 @@ final class AppModel {
             .sorted { $0.id > $1.id }
     }
 
-    func toggle(_ id: String) {
-        if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+    enum MonthState { case none, some, all }
+
+    func pickedCount(in month: MonthGroup) -> Int { month.items.reduce(0) { $0 + (picked.contains($1.id) ? 1 : 0) } }
+
+    func state(of month: MonthGroup) -> MonthState {
+        let n = pickedCount(in: month)
+        return n == 0 ? .none : n == month.items.count ? .all : .some
+    }
+
+    /// A fully ticked month empties; an empty or partly ticked month fills.
+    func toggleMonth(_ id: String) {
+        guard let month = months.first(where: { $0.id == id }) else { return }
+        let ids = month.items.map(\.id)
+        if state(of: month) == .all { picked.subtract(ids) } else { picked.formUnion(ids) }
+    }
+
+    func toggleVideo(_ id: String) { setVideo(id, !picked.contains(id)) }
+
+    func setVideo(_ id: String, _ on: Bool) {
+        if on { picked.insert(id) } else { picked.remove(id) }
     }
 
     func goToDestination() {
@@ -222,7 +243,7 @@ final class AppModel {
     }
 
     func startOver() {
-        selected = []
+        picked = []
         removed = false
         removeError = nil
         job = TransferJob()

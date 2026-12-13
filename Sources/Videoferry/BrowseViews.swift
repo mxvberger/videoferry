@@ -123,11 +123,10 @@ struct MonthRow: View {
     let showYear: Bool
 
     var body: some View {
-        let on = model.selected.contains(month.id)
+        let state = model.state(of: month)
+        let on = state != .none
         HStack(spacing: 10) {
-            Toggle("Include \(month.title)", isOn: Binding(get: { on }, set: { _ in model.toggle(month.id) }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
+            MonthCheck(state: state, title: month.title) { model.toggleMonth(month.id) }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(showYear ? month.title : month.monthName)
@@ -148,10 +147,10 @@ struct MonthRow: View {
                         }
                     }
                     .frame(height: 3)
-                    Text("\(month.items.count)")
+                    Text(state == .some ? "\(model.pickedCount(in: month)) of \(month.items.count)" : "\(month.items.count)")
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(state == .some ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
                         .frame(minWidth: 24, alignment: .trailing)
                 }
             }
@@ -160,12 +159,33 @@ struct MonthRow: View {
     }
 }
 
+/// Checkbox with a third, partly ticked state: empty, all (tick) or some (dash). A click on "some" ticks the whole month.
+struct MonthCheck: View {
+    let state: AppModel.MonthState
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: state == .all ? "checkmark.square.fill" : state == .some ? "minus.square.fill" : "square")
+                .symbolRenderingMode(state == .none ? .monochrome : .palette)
+                .foregroundStyle(state == .none ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white), AnyShapeStyle(Brand.accent))
+                .font(.system(size: 17))
+                .frame(width: 26, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Include \(title)")
+        .accessibilityValue(state == .all ? "all videos" : state == .some ? "some videos" : "none")
+    }
+}
+
 struct MonthDetail: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if let month = model.focusedMonth {
-            let on = model.selected.contains(month.id)
+            let state = model.state(of: month)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .center, spacing: 16) {
@@ -179,29 +199,45 @@ struct MonthDetail: View {
                                     Label("\(month.cloudOnly) in iCloud only", systemImage: "icloud")
                                         .labelStyle(.titleAndIcon)
                                 }
+                                if state == .some {
+                                    Text("·")
+                                    Text("\(model.pickedCount(in: month)) of \(month.items.count) selected")
+                                        .foregroundStyle(Brand.accent)
+                                }
                             }
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if on {
-                            Button { model.toggle(month.id) } label: {
+                        switch state {
+                        case .all:
+                            Button { model.toggleMonth(month.id) } label: {
                                 Label("Selected", systemImage: "checkmark.circle.fill")
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
-                        } else {
-                            Button { model.toggle(month.id) } label: {
+                        case .some:
+                            Button { model.toggleMonth(month.id) } label: {
+                                Label("Select all \(month.items.count)", systemImage: "checkmark.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                        case .none:
+                            Button { model.toggleMonth(month.id) } label: {
                                 Label("Select month", systemImage: "plus.circle")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.large)
                         }
                     }
+                    Text("Tick the circle on a video to add it or leave it out. Click a video to play it.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 10)], spacing: 10) {
                         ForEach(month.items) { item in
-                            ThumbCell(item: item, selected: on)
-                                .onTapGesture { model.preview = item }
+                            let on = model.picked.contains(item.id)
+                            ThumbCell(item: item, selected: on, dimmed: state == .some && !on,
+                                      onOpen: { model.preview = item }, onToggle: { model.toggleVideo(item.id) })
                         }
                     }
                 }
@@ -220,9 +256,32 @@ struct MonthDetail: View {
 struct ThumbCell: View {
     let item: VideoItem
     let selected: Bool
+    var dimmed = false
+    var onOpen: () -> Void = {}
+    var onToggle: () -> Void = {}
     @State private var hover = false
 
     var body: some View {
+        // Two sibling buttons: the circle toggles, the rest of the picture plays.
+        ZStack(alignment: .topTrailing) {
+            Button(action: onOpen) { picture }
+                .buttonStyle(.plain)
+            Button(action: onToggle) { circle }
+                .buttonStyle(.plain)
+                .help(selected ? "Leave this video out" : "Add this video")
+        }
+        .scaleEffect(hover ? 1.02 : 1)
+        .shadow(color: .black.opacity(hover ? 0.18 : 0), radius: 10, y: 4)
+        .animation(.smooth(duration: 0.18), value: hover)
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Video, \(Fmt.duration(item.duration)), \(Fmt.day.string(from: item.date)), \(selected ? "selected" : "not selected")")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default) { onOpen() }
+        .accessibilityAction(named: selected ? "Leave out" : "Add", onToggle)
+    }
+
+    private var picture: some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay { Thumbnail(item: item).scaledToFill() }
@@ -246,27 +305,30 @@ struct ThumbCell: View {
                         .padding(8)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 18))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Brand.accent)
-                        .padding(7)
-                }
-            }
+            .opacity(dimmed && !hover ? 0.55 : 1)
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(selected ? Brand.accent : Color.primary.opacity(0.06), lineWidth: selected ? 2 : 1)
             }
-            .scaleEffect(hover ? 1.02 : 1)
-            .shadow(color: .black.opacity(hover ? 0.18 : 0), radius: 10, y: 4)
-            .animation(.smooth(duration: 0.18), value: hover)
-            .onHover { hover = $0 }
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Video, \(Fmt.duration(item.duration)), \(Fmt.day.string(from: item.date))")
-            .accessibilityAddTraits(.isButton)
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var circle: some View {
+        ZStack {
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Brand.accent)
+            } else {
+                Image(systemName: "circle")
+                    .foregroundStyle(.white)
+                    .background(Circle().fill(.black.opacity(0.22)))
+                    .shadow(color: .black.opacity(0.45), radius: 2)
+            }
+        }
+        .font(.system(size: 20))
+        .frame(width: 38, height: 38)
+        .contentShape(Rectangle())
     }
 }
 
@@ -303,7 +365,7 @@ struct SelectionBar: View {
                 Text(model.selectedCount == 0 ? "Nothing selected yet" : "\(Fmt.videos(model.selectedCount)) selected")
                     .font(.headline)
                 Text(model.selectedCount == 0
-                     ? "Tick the months you want to move."
+                     ? "Tick whole months or single videos."
                      : "\(model.selectedMonths.count) \(model.selectedMonths.count == 1 ? "month" : "months") · \(Fmt.bytes(model.selectedBytes))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -373,6 +435,11 @@ struct PreviewSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Toggle("Move this video", isOn: Binding(get: { model.picked.contains(item.id) },
+                                                         set: { model.setVideo(item.id, $0) }))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.large)
+                    .padding(.trailing, 12)
                 Button("Done") { dismiss() }
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
