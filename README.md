@@ -1,43 +1,47 @@
 # videoferry
 
-Move videos from Apple Photos to a drive, month by month. Every copy is checked before anything leaves Photos.
+Videos fill up iCloud. videoferry moves them from Apple Photos to a drive you own, checks every copy, and only then removes them from Photos. The drive becomes a video library you can browse and watch like Photos, without iCloud.
 
-![videoferry](docs/screenshot-browse.png)
+A free Mac app. It runs only on your Mac.
+
+![Choosing videos to move](docs/screenshot-browse.png)
+
+## Why
+
+Videos are the biggest files in a photo library. iCloud Photos keeps the whole library in iCloud: a video can't stay in Photos and out of iCloud. To free the space, the video has to leave the library. videoferry makes that safe.
 
 ## What it does
 
-1. Shows your videos by month, with how much space each month takes. Sort by date or by size. Suggestions point at short clips, possible duplicates and the biggest videos.
-2. For each video you decide: keep it in Photos, move it to the drive (the circle), or delete it without a copy (the trash). Tick a whole month at once. Favourites can't be deleted without a copy.
-3. Review plays the videos one by one: press K to keep, M to move, D to delete.
-4. You pick your drive and whose videos these are. videoferry checks that everything fits.
-5. It copies each video, downloading it from iCloud if needed, then reads every copy back from the drive and compares it with the original, bit for bit.
-6. Only then can you remove the videos from Photos, together with the ones marked for deletion. macOS asks you to confirm. Removed videos stay in Recently Deleted for 30 days.
+**1. Choose.** videoferry lists your videos by month and shows how much space each month takes. For each video you decide: keep it in Photos, move it to the drive, or delete it without a copy. Tick a whole month at once, or watch the videos one by one and press K, M or D. Suggestions point at short clips, possible duplicates and the biggest videos.
 
-### The library on the drive
+**2. Move.** Pick your drive. videoferry checks that everything fits and copies each video, downloading it from iCloud if needed. Then it reads every copy back from the drive and compares it with the original, bit for bit. Only videos that match can be removed from Photos. macOS asks you to confirm, and removed videos stay in Recently Deleted for 30 days.
 
-A drive holds one library, for one person or for several:
+**3. Watch again.** Switch to **Library** to browse the drive like Photos: by month, favourites, albums, person, or on a map. Search by month, album or name. Watch a video, share it, mark it a favourite, or put it back in Photos with its date, place and albums. With the drive unplugged the library still shows every video; plug the drive in to watch.
+
+![The library on the drive](docs/screenshot-library.png)
+
+## Built not to lose anything
+
+- Nothing leaves Photos until its copy has been read back from the drive and matches the original.
+- A file already on the drive is never overwritten.
+- Favourites can't be deleted without a copy.
+- Videos in shared iCloud albums are left alone. They don't use your storage, and removing them would remove them for everyone in the album.
+- If a run stops halfway, the next run picks up where it left off.
+- **Check drive** reads every video back and compares it with its fingerprint from the day it was copied. Drives can damage files without warning; this finds it while another copy still exists.
+- **Mirror** copies the library to a second drive and checks every copy. Later runs copy only what's new. The sidebar shows when the mirror falls behind.
+
+## The library on the drive
+
+Plain folders and plain video files, playable on any computer. No database, no special format.
 
 ```
-videoferry/2026/2026-08/2026-08-14_183012_IMG_4417.MOV          one person
-videoferry/Sam/2026/2026-08/2026-08-14_183012_IMG_4417.MOV      several people, each with their own folder
+videoferry/2026/2026-08/2026-08-14_183012_IMG_4417.MOV        one person
+videoferry/Sam/2026/2026-08/2026-08-14_183012_IMG_4417.MOV    several people, one folder each
 ```
 
-A library for one person can become one for several later; the existing videos move into their owner's folder. The same video in two people's libraries is stored once. Edited videos get their edited version too. Videos stay plain files in plain folders, playable on any device.
+The first move to a drive asks whose videos these are. A family can share one drive: each person gets a folder, and a video two people both have is stored once. A library for one person can take more people later.
 
-Each run leaves a log (`videoferry-manifest-*.csv`) with what Photos knew: date, albums, favourite, place. Thumbnails go into the hidden `.videoferry` folder.
-
-### Watching them again
-
-**Library** (top left) shows the videos on the drive like Photos does: by month, favourites, albums, people, and a map of places. Search by month, album or name. Click a video to watch it, mark it a favourite, share it, or put it back in Photos with its date, place and albums.
-
-The library works without iCloud and without Photos access. With the drive unplugged it still shows every video and thumbnail; plug it in to watch.
-
-- **Check drive** reads every video back and compares it with the fingerprint taken when it was copied. Drives fail slowly; this finds it early.
-- **Mirror** copies the library to a second drive and checks every copy. Later runs copy only what's new. The sidebar shows when the mirror is behind.
-
-![Library](docs/screenshot-library.png)
-
-videoferry works only with your own library. Videos in shared iCloud albums are left alone: they don't use your iCloud storage, and removing them would remove them for everyone in the album.
+Each run writes a log on the drive (`videoferry-manifest-*.csv`) with what Photos knew about every video: date, albums, favourite, place and fingerprint. Edited videos keep both versions. Thumbnails go in the hidden `.videoferry` folder.
 
 ## Install
 
@@ -52,24 +56,22 @@ Needs macOS 14 Sonoma or newer. Runs on Apple silicon and Intel Macs.
 
 ## Privacy
 
-videoferry runs only on your Mac. It sends nothing anywhere. It reads Photos through Apple's own interface (PhotoKit), so the Photos app can stay closed.
+videoferry has no account, no analytics and no server. It reads Photos through Apple's own interface (PhotoKit), so the Photos app can stay closed. The only network traffic is Photos downloading videos from iCloud, and Apple Maps loading the map in Library.
 
 ## For developers
 
 ```
 swift build                     # debug build (use Xcode's toolchain: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer)
-swift test                      # unit tests: log file, resume, naming, verifier, space checks, library layout, choices
+swift test                      # unit tests: log, resume, naming, verifier, space checks, library layout, mirror, drive check
 ./scripts/build-app.sh          # dist/videoferry.app + zip, universal, ad-hoc signed
-.build/debug/Videoferry --snapshot <dir>   # renders every screen with demo data to PNG
-.build/debug/Videoferry --selftest <dir> [name]   # copies and verifies 3 real videos into a library, never deletes
+.build/debug/Videoferry --snapshot <dir>                   # renders every screen with demo data to PNG
+.build/debug/Videoferry --clicktest                        # clicks the main screens offscreen
+.build/debug/Videoferry --playtest photos <png>            # opens a real video in the player offscreen
+.build/debug/Videoferry --selftest <dir> [name]            # copies and verifies 3 real videos into a library, never deletes
 .build/debug/Videoferry --librarytest <library> <mirror>   # reads a library, checks it, mirrors it, checks the mirror
-.build/debug/Videoferry --playtest photos <png>   # opens a real video in the preview player offscreen
-.build/debug/Videoferry --clicktest        # clicks the browse screen offscreen: circles, months, player
 ```
 
-Pushing a tag `v*` builds the app on GitHub Actions and attaches the zip to a release.
-
-`cli/videoferry.py` is the same engine as a command-line tool (uses [osxphotos](https://github.com/RhetTbull/osxphotos), run with [uv](https://docs.astral.sh/uv/)).
+Pushing a tag `v*` builds the app on GitHub Actions, tests it on an Intel Mac, and attaches the zip to a release.
 
 ## Licence
 
