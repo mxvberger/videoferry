@@ -175,6 +175,11 @@ struct MonthCheck: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background {
+            if ClickTest.active {
+                GeometryReader { g in Color.clear.onAppear { ClickTest.frames["box:\(title)"] = g.frame(in: .global) } }
+            }
+        }
         .accessibilityLabel("Include \(title)")
         .accessibilityValue(state == .all ? "all videos" : state == .some ? "some videos" : "none")
     }
@@ -274,6 +279,11 @@ struct ThumbCell: View {
         .shadow(color: .black.opacity(hover ? 0.18 : 0), radius: 10, y: 4)
         .animation(.smooth(duration: 0.18), value: hover)
         .onHover { hover = $0 }
+        .background {
+            if ClickTest.active {
+                GeometryReader { g in Color.clear.onAppear { ClickTest.frames["thumb:\(item.id)"] = g.frame(in: .global) } }
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Video, \(Fmt.duration(item.duration)), \(Fmt.day.string(from: item.date)), \(selected ? "selected" : "not selected")")
         .accessibilityAddTraits(.isButton)

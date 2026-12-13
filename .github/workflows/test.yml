@@ -9,3 +9,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift test
+      - name: Click test (offscreen, demo data)
+        run: |
+          swift build -c release
+          .build/release/Videoferry --clicktest | tee clicks.txt
+          grep -q "CLICKTEST OK" clicks.txt

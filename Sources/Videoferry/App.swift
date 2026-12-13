@@ -121,21 +121,30 @@ enum Demo {
 // MARK: - Offscreen clicks on the browse screen with demo data: circle toggles, picture plays
 
 enum ClickTest {
+    /// Set only by --clicktest: month boxes and videos then report where they sit, so the test finds them on any macOS layout.
+    nonisolated(unsafe) static var active = false
+    nonisolated(unsafe) static var frames: [String: CGRect] = [:]
+
     @MainActor static func run() {
+        active = true
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let model = Demo.model(stage: .browse)
         let size = NSSize(width: 1180, height: 760)
         let host = NSHostingView(rootView: RootView().environment(model).frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)
-        let window = KeyWindow(contentRect: host.frame, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-        window.titlebarAppearsTransparent = true
+        // Borderless: no titlebar, so SwiftUI's coordinates and the window's are the same.
+        let window = KeyWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.orderBack(nil)
         pump(0.8)
-        // Points from the top left of the 1180 x 798 snapshot of this screen.
-        let circle = NSPoint(x: 466, y: 200), picture = NSPoint(x: 406, y: 259), augustBox = NSPoint(x: 22, y: 382)
+        let aug = model.months.first { $0.id == "2026-08" }!
+        guard let first = aug.items.first, let thumb = frames["thumb:\(first.id)"], let boxRect = frames["box:\(aug.title)"] else {
+            print("CLICKTEST FAILED: views not found"); return
+        }
+        let circle = NSPoint(x: thumb.maxX - 19, y: thumb.minY + 19), picture = NSPoint(x: thumb.midX, y: thumb.midY + 20)
+        let augustBox = NSPoint(x: boxRect.midX, y: boxRect.midY)
         var ok = true
         func check(_ label: String, _ pass: Bool) { print("\(pass ? "ok  " : "FAIL") \(label)"); ok = ok && pass }
 
@@ -148,7 +157,6 @@ enum ClickTest {
         check("picture opens the player, selection unchanged", model.preview != nil && model.selectedCount == start)
         model.preview = nil
         pump(0.5)
-        let aug = model.months.first { $0.id == "2026-08" }!
         click(window, host, augustBox)
         check("partly ticked month box fills the month (\(model.selectedCount))", model.state(of: aug) == .all && model.selectedCount == start + 2)
         click(window, host, augustBox)
@@ -177,6 +185,7 @@ enum ClickTest {
     final class KeyWindow: NSWindow {
         override var isKeyWindow: Bool { true }
         override var isMainWindow: Bool { true }
+        override var canBecomeKey: Bool { true }
     }
 }
 
