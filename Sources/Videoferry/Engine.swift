@@ -7,8 +7,12 @@ import Photos
 enum TransferEngine {
     static func run(items: [VideoItem], dest: Destination, job: TransferJob) async {
         let folder = dest.folder
+        // Keep the Mac awake and out of App Nap while copying; iCloud downloads can take hours.
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying videos")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let known = Manifest.verifiedHashes(in: folder)
+        let known = Manifest.knownFiles(in: folder)
+        var owners = known.mapValues(\.uuid)   // file path -> video that owns it (earlier runs + this run)
         let bytesTotal = items.reduce(0) { $0 + $1.bytes }
         await MainActor.run {
             job.total = items.count
@@ -26,9 +30,12 @@ enum TransferEngine {
             if await MainActor.run(body: { job.cancelled }) { break }
             await MainActor.run { job.current = item.filename }
             let start = base
-            let record = await copyOne(item, folder: folder, known: known) { written in
+            let target = targetFile(for: item, in: folder, owners: owners)
+            let record = await copyOne(item, to: target, known: known) { written in
                 Task { @MainActor in job.bytesDone = start + written }
             }
+            owners[record.file.path] = item.id
+            if let e = record.editedFile { owners[e.path] = item.id }
             base += item.bytes
             records.append(record)
             let snapshot = records
@@ -62,11 +69,21 @@ enum TransferEngine {
         }
     }
 
-    static func copyOne(_ item: VideoItem, folder: URL, known: [String: String], progress: @escaping @Sendable (Int64) -> Void) async -> CopyRecord {
+    /// Where a video goes: <folder>/YYYY/YYYY-MM/<date>_<time>_<name>. A file that already belongs to a
+    /// different video (same name, same second) is never overwritten: this one gets its id added to the name.
+    static func targetFile(for item: VideoItem, in folder: URL, owners: [String: String]) -> URL {
         let monthFolder = folder
             .appendingPathComponent(String(item.monthKey.prefix(4)), isDirectory: true)
             .appendingPathComponent(item.monthKey, isDirectory: true)
         let file = monthFolder.appendingPathComponent(item.targetName)
+        if let owner = owners[file.path], owner != item.id {
+            return monthFolder.appendingPathComponent(item.uniqueName)
+        }
+        return file
+    }
+
+    static func copyOne(_ item: VideoItem, to file: URL, known: [String: Manifest.KnownFile], progress: @escaping @Sendable (Int64) -> Void) async -> CopyRecord {
+        let monthFolder = file.deletingLastPathComponent()
         var rec = CopyRecord(item: item, file: file)
         do {
             try FileManager.default.createDirectory(at: monthFolder, withIntermediateDirectories: true)
@@ -81,8 +98,8 @@ enum TransferEngine {
             return rec
         }
 
-        if let sha = known[file.path], item.bytes > 0, FileStat.size(file) == item.bytes {
-            rec.sha = sha
+        if let k = known[file.path], k.uuid == item.id, item.bytes > 0, FileStat.size(file) == item.bytes {
+            rec.sha = k.sha
             rec.note = "Already on the drive"
         } else {
             do {
@@ -100,10 +117,10 @@ enum TransferEngine {
         try? FileManager.default.setAttributes([.modificationDate: item.date, .creationDate: item.date], ofItemAtPath: file.path)
 
         if item.hasEdit, let edited = resources.first(where: { $0.type == .fullSizeVideo }) {
-            let editedFile = monthFolder.appendingPathComponent(item.editedName)
+            let editedFile = monthFolder.appendingPathComponent(item.editedName(for: file.lastPathComponent))
             rec.editedFile = editedFile
-            if let sha = known[editedFile.path], FileStat.size(editedFile) > 0 {
-                rec.editedSha = sha
+            if let k = known[editedFile.path], k.uuid == item.id, FileStat.size(editedFile) > 0 {
+                rec.editedSha = k.sha
             } else {
                 do {
                     rec.editedSha = try await ResourceStream.copy(edited, to: editedFile, progress: { _ in })
@@ -226,20 +243,24 @@ enum Manifest {
         try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// file path -> source hash, for files a previous run verified. Lets a run resume.
-    static func verifiedHashes(in folder: URL) -> [String: String] {
+    struct KnownFile: Equatable, Sendable { let uuid: String; let sha: String }
+
+    /// file path -> (video, source hash) for files earlier runs verified. Lets a run resume,
+    /// and protects those files from being overwritten by a different video.
+    static func knownFiles(in folder: URL) -> [String: KnownFile] {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [:] }
-        var known: [String: String] = [:]
+        var known: [String: KnownFile] = [:]
         for name in names.sorted() where name.hasPrefix("videoferry-manifest-") && name.hasSuffix(".csv") {
             guard let text = try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) else { continue }
             let rows = parse(text)
             guard let header = rows.first else { continue }
-            let col = Dictionary(uniqueKeysWithValues: header.enumerated().map { ($1, $0) })
+            let col = Dictionary(header.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             for row in rows.dropFirst() {
                 func v(_ k: String) -> String { col[k].flatMap { $0 < row.count ? row[$0] : nil } ?? "" }
                 let ok = v("verified") == "yes"
                 for (f, s) in [(v("file"), v("sha256")), (v("edited_file"), v("edited_sha256"))] where !f.isEmpty {
-                    if ok, !s.isEmpty { known[f] = s } else { known.removeValue(forKey: f) }
+                    if ok, !s.isEmpty { known[f] = KnownFile(uuid: v("uuid"), sha: s) }
+                    else if known[f]?.uuid == v("uuid") { known.removeValue(forKey: f) }
                 }
             }
         }
@@ -250,12 +271,14 @@ enum Manifest {
         s.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
     }
 
+    /// RFC 4180 CSV. Works on unicode scalars: Swift treats "\r\n" as one Character,
+    /// and the command-line tool writes \r\n line endings.
     static func parse(_ text: String) -> [[String]] {
         var rows: [[String]] = []
         var row: [String] = []
-        var field = ""
+        var field = String.UnicodeScalarView()
         var quoted = false
-        var chars = Array(text)
+        var chars = Array(text.unicodeScalars)
         chars.append("\n")
         var i = 0
         while i < chars.count {
@@ -267,9 +290,9 @@ enum Manifest {
             } else if c == "\"" {
                 quoted = true
             } else if c == "," {
-                row.append(field); field = ""
+                row.append(String(field)); field = .init()
             } else if c == "\n" {
-                row.append(field); field = ""
+                row.append(String(field)); field = .init()
                 if !(row.count == 1 && row[0].isEmpty) { rows.append(row) }
                 row = []
             } else if c != "\r" {

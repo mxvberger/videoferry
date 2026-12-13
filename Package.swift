@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(name: "Videoferry", path: "Sources/Videoferry",
-            linkerSettings: [.linkedFramework("AVKit"), .linkedFramework("Photos")])
+            linkerSettings: [.linkedFramework("AVKit"), .linkedFramework("Photos")]),
+        .testTarget(name: "VideoferryTests", dependencies: ["Videoferry"], path: "Tests/VideoferryTests"),
     ]
 )

@@ -35,9 +35,11 @@ videoferry runs only on your Mac. It sends nothing anywhere. It reads Photos thr
 
 ```
 swift build                     # debug build (use Xcode's toolchain: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer)
+swift test                      # unit tests: log file, resume, naming, verifier, space checks
 ./scripts/build-app.sh          # dist/videoferry.app + zip, universal, ad-hoc signed
 .build/debug/Videoferry --snapshot <dir>   # renders every screen with demo data to PNG
 .build/debug/Videoferry --selftest <dir>   # copies and verifies 3 real videos, never deletes
+.build/debug/Videoferry --playtest photos <png>   # opens a real video in the preview player offscreen
 ```
 
 Pushing a tag `v*` builds the app on GitHub Actions and attaches the zip to a release.

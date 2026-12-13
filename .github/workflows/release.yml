@@ -10,8 +10,14 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Unit tests
+        run: swift test
       - name: Build app
         run: VERSION="${GITHUB_REF_NAME#v}" ./scripts/build-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: dist/videoferry-*.zip
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -22,3 +28,19 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" "dist/videoferry-$VERSION.zip" --title "videoferry $VERSION" --notes-file docs/release-notes.md
           fi
+
+  intel-check:
+    # Starts the released app on an Intel Mac and renders every screen with demo data.
+    needs: build
+    runs-on: macos-15-intel
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+      - name: Launch on Intel
+        run: |
+          ditto -x -k videoferry-*.zip .
+          file videoferry.app/Contents/MacOS/videoferry
+          videoferry.app/Contents/MacOS/videoferry --snapshot shots
+          ls shots | wc -l | grep -q 6

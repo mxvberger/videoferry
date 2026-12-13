@@ -14,9 +14,15 @@ struct VideoItem: Identifiable, Hashable, Sendable {
 
     var monthKey: String { Fmt.monthKey(date) }
     var targetName: String { "\(Fmt.fileStamp(date))_\(filename)" }
-    var editedName: String {
+    /// Same as targetName with the start of the Photos id added, for the rare clash of name and second.
+    var uniqueName: String {
+        let tag = String(id.filter { $0.isLetter || $0.isNumber }.prefix(8))
+        let ext = (targetName as NSString).pathExtension
         let stem = (targetName as NSString).deletingPathExtension
-        return "\(stem)_edited.\(editExtension)"
+        return ext.isEmpty ? "\(stem)_\(tag)" : "\(stem)_\(tag).\(ext)"
+    }
+    func editedName(for name: String) -> String {
+        "\((name as NSString).deletingPathExtension)_edited.\(editExtension)"
     }
 }
 
