@@ -26,6 +26,17 @@ A library for one person can become one for several later; the existing videos m
 
 Each run leaves a log (`videoferry-manifest-*.csv`) with what Photos knew: date, albums, favourite, place. Thumbnails go into the hidden `.videoferry` folder.
 
+### Watching them again
+
+**Library** (top left) shows the videos on the drive like Photos does: by month, favourites, albums, people, and a map of places. Search by month, album or name. Click a video to watch it, mark it a favourite, share it, or put it back in Photos with its date, place and albums.
+
+The library works without iCloud and without Photos access. With the drive unplugged it still shows every video and thumbnail; plug it in to watch.
+
+- **Check drive** reads every video back and compares it with the fingerprint taken when it was copied. Drives fail slowly; this finds it early.
+- **Mirror** copies the library to a second drive and checks every copy. Later runs copy only what's new. The sidebar shows when the mirror is behind.
+
+![Library](docs/screenshot-library.png)
+
 videoferry works only with your own library. Videos in shared iCloud albums are left alone: they don't use your iCloud storage, and removing them would remove them for everyone in the album.
 
 ## Install
@@ -51,6 +62,7 @@ swift test                      # unit tests: log file, resume, naming, verifier
 ./scripts/build-app.sh          # dist/videoferry.app + zip, universal, ad-hoc signed
 .build/debug/Videoferry --snapshot <dir>   # renders every screen with demo data to PNG
 .build/debug/Videoferry --selftest <dir> [name]   # copies and verifies 3 real videos into a library, never deletes
+.build/debug/Videoferry --librarytest <library> <mirror>   # reads a library, checks it, mirrors it, checks the mirror
 .build/debug/Videoferry --playtest photos <png>   # opens a real video in the preview player offscreen
 .build/debug/Videoferry --clicktest        # clicks the browse screen offscreen: circles, months, player
 ```

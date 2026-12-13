@@ -40,6 +40,7 @@ enum TransferEngine {
             if owners[record.file.path] == nil || record.file == target { owners[record.file.path] = item.id }
             if let e = record.editedFile { owners[e.path] = item.id }
             if record.copied, !record.sha.isEmpty { twins[record.sha] = twins[record.sha] ?? record.file }
+            if record.copied, let e = record.editedFile, !record.editedSha.isEmpty { twins[record.editedSha] = twins[record.editedSha] ?? e }
             offset += item.bytes
             records.append(record)
             let snapshot = records
@@ -143,7 +144,7 @@ enum TransferEngine {
         }
 
         if item.hasEdit, let edited = resources.first(where: { $0.type == .fullSizeVideo }) {
-            // always in this person's own folder, even when the original is stored once under someone else's
+            // in this person's own folder, unless the library already holds this exact edited version
             let editedFile = monthFolder.appendingPathComponent(item.editedName(for: file.lastPathComponent))
             rec.editedFile = editedFile
             if let k = known[editedFile.path], k.uuid == item.id, FileStat.size(editedFile) > 0 {
@@ -151,6 +152,13 @@ enum TransferEngine {
             } else {
                 do {
                     rec.editedSha = try await ResourceStream.copy(edited, to: editedFile, progress: { _ in })
+                    if let t = twin(of: rec.editedSha, size: FileStat.size(editedFile), besides: editedFile, in: twins),
+                       (try? Hashing.sha256(of: t)) == rec.editedSha {
+                        try? FileManager.default.removeItem(at: editedFile)
+                        rec.editedFile = t
+                        rec.copied = true
+                        return rec
+                    }
                 } catch {
                     rec.note = "Edited version failed: \(error.localizedDescription)"
                     return rec

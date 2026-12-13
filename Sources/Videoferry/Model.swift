@@ -117,6 +117,8 @@ final class TransferJob {
 @MainActor @Observable
 final class AppModel {
     var stage: Stage = .loading
+    var mode: AppMode = .photos
+    let library = LibraryModel()
     var months: [MonthGroup] = []
     var suggestions: [Shelf] = []
     /// Ids of the videos to move. Ticking a month adds all of its videos; each one can then be left out.
@@ -425,6 +427,7 @@ final class AppModel {
             return
         }
         UserDefaults.standard.set(person, forKey: "personName")
+        if !dest.isVolume { LibraryFinder.remember(dest.folder) }
         job = TransferJob()
         job.deletes = deletes
         stage = .transfer
@@ -478,6 +481,13 @@ final class AppModel {
         } catch {
             removeError = "Nothing was deleted. \(error.localizedDescription)"
         }
+    }
+
+    /// After a move: the library on the drive, with the new videos in it.
+    func openLibrary() {
+        mode = .library
+        let root = destination?.folder
+        Task { await library.refresh(prefer: root) }
     }
 
     func keepAll() {
@@ -536,7 +546,7 @@ enum Fmt {
     }
     static func bytes(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
     static func duration(_ d: Double) -> String {
-        let s = Int(d.rounded())
+        let s = d > 0 ? max(1, Int(d.rounded())) : 0
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
     static func videos(_ n: Int) -> String { n == 1 ? "1 video" : "\(n) videos" }

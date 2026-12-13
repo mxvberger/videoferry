@@ -94,6 +94,9 @@ struct AccessView: View {
                 Text("macOS asks you once. videoferry never removes anything without asking you first.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                Button("Only watch videos on a drive") { model.mode = .library }
+                    .buttonStyle(.link)
+                    .padding(.top, 4)
             }
         }
         .padding(48)
@@ -531,7 +534,10 @@ struct DoneView: View {
                 .foregroundStyle(.green)
                 .padding(.top, 8)
         } footer: {
-            if !model.job.records.isEmpty { Button("Show in Finder") { model.showInFinder() } }
+            if !model.job.records.isEmpty {
+                Button("Show in Finder") { model.showInFinder() }
+                Button("See them in the library") { model.openLibrary() }
+            }
             Spacer()
             Button { model.startOver() } label: { Text("Back to my videos").frame(minWidth: 150) }
                 .buttonStyle(.borderedProminent)

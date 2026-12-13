@@ -3,7 +3,7 @@ import AVFoundation
 import Foundation
 
 /// Settings of a library on a drive, kept in <root>/.videoferry/library.json.
-struct LibraryInfo: Codable, Equatable, Sendable {
+struct LibraryInfo: Codable, Hashable, Sendable {
     enum Mode: String, Codable, Sendable { case single, family }
     enum Role: String, Codable, Sendable { case main, mirror }
 
@@ -14,6 +14,8 @@ struct LibraryInfo: Codable, Equatable, Sendable {
     var created = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))   // whole seconds, as stored
     var role: Role = .main
     var mirroredAt: Date? = nil
+    var mirrorName: String? = nil
+    var mirroredCount: Int? = nil
     var favorites: [String: Bool] = [:]
 
     init(mode: Mode, people: [String]) {
@@ -30,6 +32,8 @@ struct LibraryInfo: Codable, Equatable, Sendable {
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
         role = try c.decodeIfPresent(Role.self, forKey: .role) ?? .main
         mirroredAt = try c.decodeIfPresent(Date.self, forKey: .mirroredAt)
+        mirrorName = try c.decodeIfPresent(String.self, forKey: .mirrorName)
+        mirroredCount = try c.decodeIfPresent(Int.self, forKey: .mirroredCount)
         favorites = try c.decodeIfPresent([String: Bool].self, forKey: .favorites) ?? [:]
     }
 }

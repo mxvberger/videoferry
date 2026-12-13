@@ -7,6 +7,9 @@ struct RootView: View {
     var body: some View {
         @Bindable var m = model
         Group {
+            if model.mode == .library {
+                LibraryView()
+            } else {
             switch model.stage {
             case .access: AccessView()
             case .loading: LoadingView()
@@ -17,9 +20,11 @@ struct RootView: View {
             case .confirmDelete: ConfirmDeleteView()
             case .done: DoneView()
             }
+            }
         }
         .tint(Brand.accent)
         .animation(.smooth(duration: 0.28), value: model.stage)
+        .animation(.smooth(duration: 0.2), value: model.mode)
         .sheet(item: $m.review) { ReviewSheet(session: $0) }
     }
 }
@@ -74,6 +79,7 @@ struct SidebarHeader: View {
         @Bindable var m = model
         let freeing = model.selectedBytes + model.deleteBytes
         VStack(alignment: .leading, spacing: 12) {
+            ModeSwitch()
             VStack(alignment: .leading, spacing: 2) {
                 Text("Videos in your library")
                     .font(.subheadline)

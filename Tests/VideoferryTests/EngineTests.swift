@@ -466,3 +466,153 @@ final class ChoiceTests: XCTestCase {
         XCTAssertNotNil(m.libraryProblem)
     }
 }
+
+final class LibraryTests: XCTestCase {
+    var dir: URL!
+    var root: URL { dir.appendingPathComponent("videoferry", isDirectory: true) }
+    let fm = FileManager.default
+
+    override func setUpWithError() throws {
+        dir = fm.temporaryDirectory.appendingPathComponent("vf-library-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? fm.removeItem(at: dir) }
+
+    func put(_ rel: String, _ text: String, in base: URL? = nil) throws -> URL {
+        let url = (base ?? root).appendingPathComponent(rel)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    func sha(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).hex }
+
+    /// A family library: Alex has two videos, Sam shares one of them (stored once) and has a favourite of his own.
+    func makeLibrary() throws -> LibraryInfo {
+        let (info, _) = try Archive.prepare(root: root, plan: Archive.Plan(mode: .family, person: "Alex"))
+        _ = try Archive.prepare(root: root, plan: Archive.Plan(mode: .family, person: "Sam"))
+        _ = try put("Alex/2026/2026-08/2026-08-14_183012_IMG_1.MOV", "one")
+        _ = try put("Alex/2026/2026-07/2026-07-01_100000_IMG_2.MOV", "two")
+        _ = try put("Sam/2026/2026-06/2026-06-01_100000_IMG_3.MOV", "three")
+        let h = Manifest.fields.joined(separator: ",")
+        func row(_ uuid: String, _ path: String, _ text: String, _ date: String, person: String, fav: String = "no", albums: String = "", lat: String = "") -> String {
+            let cols: [String: String] = ["uuid": uuid, "date": date, "sha256": sha(text), "bytes": "\(text.utf8.count)", "copied": "yes",
+                                          "verified": "yes", "note": "Copied", "path": path, "person": person, "action": "move",
+                                          "name": (path as NSString).lastPathComponent, "duration": "12.5", "favorite": fav,
+                                          "albums": albums, "latitude": lat, "longitude": lat.isEmpty ? "" : "11.5"]
+            return Manifest.fields.map { cols[$0] ?? "" }.joined(separator: ",")
+        }
+        let alex = [row("A1", "Alex/2026/2026-08/2026-08-14_183012_IMG_1.MOV", "one", "2026-08-14T18:30:12Z", person: "Alex", albums: "Holidays", lat: "48.1"),
+                    row("A2", "Alex/2026/2026-07/2026-07-01_100000_IMG_2.MOV", "two", "2026-07-01T10:00:00Z", person: "Alex"),
+                    row("A9", "Alex/2026/2026-05/gone.MOV", "gone", "2026-05-01T10:00:00Z", person: "Alex")]
+        let sam = [row("S1", "Alex/2026/2026-08/2026-08-14_183012_IMG_1.MOV", "one", "2026-08-14T18:30:12Z", person: "Sam", fav: "yes", albums: "Garden"),
+                   row("S3", "Sam/2026/2026-06/2026-06-01_100000_IMG_3.MOV", "three", "2026-06-01T10:00:00Z", person: "Sam", fav: "yes")]
+        try Data("\(h)\n\(alex.joined(separator: "\n"))\n".utf8).write(to: root.appendingPathComponent("videoferry-manifest-20260801-000000.csv"))
+        try Data("\(h)\n\(sam.joined(separator: "\n"))\n".utf8).write(to: root.appendingPathComponent("videoferry-manifest-20260901-000000.csv"))
+        return Archive.read(root) ?? info
+    }
+
+    func testCatalogMergesSharedVideosAndDropsMissingFiles() throws {
+        let info = try makeLibrary()
+        let items = Catalog.read(root: root, info: info)
+        XCTAssertEqual(items.map(\.name), ["2026-08-14_183012_IMG_1.MOV", "2026-07-01_100000_IMG_2.MOV", "2026-06-01_100000_IMG_3.MOV"])
+        let shared = items[0]
+        XCTAssertEqual(shared.people, ["Alex", "Sam"])
+        XCTAssertEqual(Set(shared.albums), ["Holidays", "Garden"])
+        XCTAssertTrue(shared.favorite)
+        XCTAssertEqual(shared.latitude, 48.1)
+        XCTAssertEqual(shared.duration, 12.5)
+        XCTAssertEqual(items[2].people, ["Sam"])
+    }
+
+    func testHeartChangesOnTheDriveWinOverTheLog() throws {
+        var info = try makeLibrary()
+        info.favorites["Sam/2026/2026-06/2026-06-01_100000_IMG_3.MOV"] = false
+        info.favorites["Alex/2026/2026-07/2026-07-01_100000_IMG_2.MOV"] = true
+        try Archive.write(info, to: root)
+        let items = Catalog.read(root: root, info: Archive.read(root))
+        XCTAssertEqual(items.filter(\.favorite).map(\.name).sorted(), ["2026-07-01_100000_IMG_2.MOV", "2026-08-14_183012_IMG_1.MOV"])
+    }
+
+    func testCatalogFindsVideosAfterTheDriveWasRenamed() throws {
+        let info = try makeLibrary()
+        let moved = dir.appendingPathComponent("renamed/videoferry", isDirectory: true)
+        try fm.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: root, to: moved)
+        XCTAssertEqual(Catalog.read(root: moved, info: info).count, 3)
+    }
+
+    @MainActor func testCheckFindsADamagedVideo() async throws {
+        let info = try makeLibrary()
+        let items = Catalog.read(root: root, info: info)
+        let check = DriveCheck()
+        await check.run(items: items, root: root)
+        XCTAssertEqual(check.done, 3)
+        XCTAssertTrue(check.problems.isEmpty)
+        try Data("tw0".utf8).write(to: root.appendingPathComponent("Alex/2026/2026-07/2026-07-01_100000_IMG_2.MOV"))
+        await check.run(items: items, root: root)
+        XCTAssertEqual(check.problems.map(\.name), ["2026-07-01_100000_IMG_2.MOV"])
+    }
+
+    @MainActor func testMirrorCopiesChecksAndCatchesUp() async throws {
+        let info = try makeLibrary()
+        let items = Catalog.read(root: root, info: info)
+        let target = dir.appendingPathComponent("Archive/videoferry", isDirectory: true)
+        XCTAssertNil(MirrorJob.refusal(target: target, libraryID: info.id))
+        let job = MirrorJob()
+        await job.run(items: items, from: root, to: target, targetName: "Archive", info: info)
+        XCTAssertEqual(job.copied, 3)
+        XCTAssertTrue(job.problems.isEmpty)
+        XCTAssertEqual(Archive.read(target)?.role, .mirror)
+        XCTAssertEqual(Archive.read(target)?.id, info.id)
+        XCTAssertEqual(Archive.read(root)?.mirroredCount, 3)
+        XCTAssertEqual(Archive.read(root)?.mirrorName, "Archive")
+        XCTAssertEqual(Catalog.read(root: target, info: Archive.read(target)).count, 3)
+        // the main drive refuses nothing, the mirror refuses new copies
+        XCTAssertThrowsError(try Archive.prepare(root: target, plan: Archive.Plan(mode: .family, person: "Alex")))
+        // a second run copies only what's new
+        _ = try put("Sam/2026/2026-09/new.MOV", "four")
+        var more = items
+        more.append(StoredVideo(path: "Sam/2026/2026-09/new.MOV", editedPath: nil, uuid: "S4", people: ["Sam"], date: Date(), duration: 1,
+                                bytes: 4, sha: sha("four"), editedSha: nil, name: "new.MOV", favorite: false, albums: [], latitude: nil,
+                                longitude: nil, thumb: ""))
+        await job.run(items: more, from: root, to: target, targetName: "Archive", info: Archive.read(root))
+        XCTAssertEqual(job.copied, 1)
+        XCTAssertEqual(Archive.read(root)?.mirroredCount, 4)
+    }
+
+    @MainActor func testMirrorNeverKeepsABadCopy() async throws {
+        let info = try makeLibrary()
+        var items = Catalog.read(root: root, info: info)
+        items[1].sha = sha("something else")
+        let target = dir.appendingPathComponent("Archive/videoferry", isDirectory: true)
+        let job = MirrorJob()
+        await job.run(items: items, from: root, to: target, targetName: "Archive", info: info)
+        XCTAssertEqual(job.problems.count, 1)
+        XCTAssertFalse(fm.fileExists(atPath: target.appendingPathComponent(items[1].path).path))
+        XCTAssertNil(Archive.read(root)?.mirroredAt, "a mirror with problems is not marked up to date")
+    }
+
+    func testMirrorRefusesAnotherLibrary() throws {
+        let info = try makeLibrary()
+        let other = dir.appendingPathComponent("Other/videoferry", isDirectory: true)
+        _ = try Archive.prepare(root: other, plan: Archive.Plan(mode: .single, person: "Kim"))
+        XCTAssertNotNil(MirrorJob.refusal(target: other, libraryID: info.id))
+        _ = try put("2026/2026-01/old.MOV", "x", in: dir.appendingPathComponent("Old/videoferry"))
+        XCTAssertNotNil(MirrorJob.refusal(target: dir.appendingPathComponent("Old/videoferry"), libraryID: info.id))
+    }
+
+    func testNearbyVideosShareOnePin() {
+        func item(_ n: Int, _ lat: Double, _ lon: Double) -> StoredVideo {
+            StoredVideo(path: "p\(n)", editedPath: nil, uuid: "\(n)", people: [], date: Date(timeIntervalSince1970: Double(n)), duration: 1,
+                        bytes: 1, sha: "", editedSha: nil, name: "", favorite: false, albums: [], latitude: lat, longitude: lon, thumb: "")
+        }
+        let home = (0..<50).map { item($0, 48.137 + Double($0) * 0.00001, 11.575) }
+        let trip = [item(100, 43.7, 7.26), item(101, 43.7001, 7.2601)]
+        let made = PlaceCluster.make(home + trip)
+        XCTAssertEqual(made.clusters.count, 2)
+        XCTAssertEqual(made.clusters.map(\.items.count).sorted(), [2, 50])
+        XCTAssertEqual(made.clusters.first { $0.items.count == 50 }?.items.first?.uuid, "49", "newest first")
+    }
+}

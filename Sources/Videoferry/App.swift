@@ -19,6 +19,9 @@ enum Entry {
             ClickTest.run()
             return
         }
+        if let i = args.firstIndex(of: "--librarytest"), i + 2 < args.count {
+            LibraryTest.run(root: URL(fileURLWithPath: args[i + 1]), mirror: URL(fileURLWithPath: args[i + 2]))
+        }
         if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
             SelfTest.run(dest: URL(fileURLWithPath: args[i + 1]), person: i + 2 < args.count ? args[i + 2] : "Selftest")
             return
@@ -88,6 +91,21 @@ enum Demo {
         }
         m.months = AppModel.group(items)
         m.suggestions = AppModel.suggestions(for: items)
+        let lib = m.library
+        lib.isDemo = true
+        lib.loaded = true
+        var libInfo = LibraryInfo(mode: .family, people: ["Alex", "Sam"])
+        libInfo.mirroredAt = cal.date(from: DateComponents(year: 2026, month: 11, day: 29))
+        libInfo.mirrorName = "Archive"
+        libInfo.mirroredCount = 300
+        lib.source = LibrarySource(id: "demo", name: "Samsung T7", root: URL(fileURLWithPath: "/Volumes/Samsung T7/videoferry"), info: libInfo)
+        lib.sources = [lib.source!]
+        lib.items = items.filter { $0.monthKey < "2026-07" }.enumerated().map { n, v in
+            StoredVideo(path: "\(n % 3 == 0 ? "Alex" : "Sam")/\(v.monthKey.prefix(4))/\(v.monthKey)/\(v.targetName)", editedPath: nil, uuid: v.id,
+                        people: n % 17 == 0 ? ["Alex", "Sam"] : [n % 3 == 0 ? "Alex" : "Sam"], date: v.date, duration: v.duration,
+                        bytes: v.bytes, sha: "demo\(n)", editedSha: nil, name: v.filename, favorite: v.isFavorite,
+                        albums: n % 6 == 0 ? ["Holidays"] : n % 10 == 1 ? ["Garden"] : [], latitude: v.latitude, longitude: v.longitude, thumb: "")
+        }.sorted { $0.date > $1.date }
         let demoPick: Set<String> = ["2026-08", "2026-07", "2026-10"]
         m.picked = Set(items.filter { demoPick.contains($0.monthKey) }.map(\.id))
         m.picked.subtract(["demo-2026-8-3", "demo-2026-8-11", "demo-2026-8-4", "demo-2026-8-6"])
@@ -130,6 +148,36 @@ enum Demo {
 }
 
 // MARK: - Offscreen clicks on the browse screen with demo data: circle toggles, picture plays
+
+/// Reads a real library, checks every video, mirrors it and reads the mirror back. Never touches Photos.
+enum LibraryTest {
+    @MainActor static func run(root: URL, mirror: URL) {
+        Task { @MainActor in
+            let info = Archive.read(root)
+            let items = Catalog.read(root: root, info: info)
+            print("library: \(info?.mode.rawValue ?? "none") people \(info?.people ?? []) videos \(items.count)")
+            for i in items {
+                let thumb = FileManager.default.fileExists(atPath: root.appendingPathComponent(i.thumb).path)
+                print("- \(i.name) \(i.people) \(Fmt.duration(i.duration)) edited: \(i.editedPath != nil) thumb: \(thumb) albums: \(i.albums) place: \(i.coordinate != nil)")
+            }
+            let check = DriveCheck()
+            await check.run(items: items, root: root)
+            print("check: \(check.done) of \(check.total), problems \(check.problems.count)")
+            let job = MirrorJob()
+            await job.run(items: items, from: root, to: mirror, targetName: mirror.lastPathComponent, info: info)
+            print("mirror: copied \(job.copied), problems \(job.problems.count), role \(Archive.read(mirror)?.role.rawValue ?? "none"), main says \(Archive.read(root)?.mirroredCount ?? 0) mirrored")
+            await job.run(items: items, from: root, to: mirror, targetName: mirror.lastPathComponent, info: Archive.read(root))
+            print("mirror again: copied \(job.copied)")
+            let back = Catalog.read(root: mirror, info: Archive.read(mirror))
+            await check.run(items: back, root: mirror)
+            print("mirror check: \(back.count) videos, problems \(check.problems.count)")
+            let ok = !items.isEmpty && check.problems.isEmpty && job.problems.isEmpty && back.count == items.count
+            print(ok ? "LIBRARYTEST OK" : "LIBRARYTEST FAILED")
+            exit(ok ? 0 : 1)
+        }
+        RunLoop.main.run()
+    }
+}
 
 enum ClickTest {
     /// Set only by --clicktest: month boxes and videos then report where they sit, so the test finds them on any macOS layout.
@@ -185,6 +233,14 @@ enum ClickTest {
         check("full month box empties it, delete marks stay (\(model.selectedCount))",
               model.state(of: aug) == .none && model.selectedCount == before - pickedInAug && model.markedCount(aug.items) == 1)
         check("box clicks never open the player", model.review == nil)
+        model.mode = .library
+        pump(0.8)
+        if let item = model.library.sections.first?.items.first, let f = frames["lib:\(item.path)"] {
+            click(window, host, NSPoint(x: f.midX, y: f.midY))
+            check("library video opens the player at that video", model.library.playback?.items[model.library.playback!.start] == item)
+        } else {
+            check("library videos found", false)
+        }
         print(ok ? "CLICKTEST OK" : "CLICKTEST FAILED")
     }
 
@@ -223,14 +279,29 @@ enum Snapshot {
             ("1-browse", .browse, false), ("1-browse-dark", .browse, true), ("2-destination", .destination, false),
             ("3-transfer", .transfer, false), ("4-result", .result, false), ("5-done", .done, false),
             ("6-delete-only", .confirmDelete, false), ("7-review", .browse, false), ("8-suggestion", .browse, false),
+            ("9-library", .browse, false), ("9-library-dark", .browse, true), ("10-library-player", .browse, false),
+            ("11-mirror", .browse, false), ("12-places", .browse, false),
         ]
         let size = NSSize(width: 1180, height: 760)
         for (name, stage, dark) in shots {
             let model = Demo.model(stage: stage)
             if name == "8-suggestion" { model.focus = "s:dupes" }
+            if ["9-library", "9-library-dark", "11-mirror", "12-places"].contains(name) { model.mode = .library }
+            if name == "11-mirror" { model.library.selection = .mirror }
+            if name == "12-places" { model.library.selection = .places }
+            // A real library on disk instead of the demo, to see real thumbnails (VF_LIBRARY=<videoferry folder>).
+            if let path = ProcessInfo.processInfo.environment["VF_LIBRARY"], model.mode == .library,
+               let source = LibraryFinder.connected(URL(fileURLWithPath: path), name: "Test drive") {
+                model.library.isDemo = false
+                var opened = false
+                Task { @MainActor in await model.library.open(source); opened = true }
+                while !opened { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            }
             let root: AnyView
             if name == "7-review", let shelf = model.focusedShelf {
                 root = AnyView(ReviewSheet(session: ReviewSession(title: shelf.title, items: shelf.items, start: 3)).environment(model))
+            } else if name == "10-library-player" {
+                root = AnyView(LibraryPlayer(playback: LibraryPlayback(items: model.library.items, start: 2)).environment(model))
             } else {
                 root = AnyView(RootView().environment(model))
             }
@@ -246,7 +317,7 @@ enum Snapshot {
             window.contentView = host
             window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
             window.orderBack(nil)
-            for _ in 0..<6 {
+            for _ in 0..<(model.library.isDemo ? 6 : 20) {
                 host.layoutSubtreeIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.15))
             }
