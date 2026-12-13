@@ -1,0 +1,185 @@
+import AppKit
+import Photos
+import SwiftUI
+
+@main
+enum Entry {
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
+            Snapshot.run(outDir: URL(fileURLWithPath: args[i + 1]))
+            return
+        }
+        if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
+            SelfTest.run(dest: URL(fileURLWithPath: args[i + 1]))
+            return
+        }
+        VideoferryApp.main()
+    }
+}
+
+struct VideoferryApp: App {
+    @State private var model = AppModel()
+
+    var body: some Scene {
+        Window("videoferry", id: "main") {
+            RootView()
+                .environment(model)
+                .frame(minWidth: 920, minHeight: 620)
+                .task { await model.start() }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 760)
+        .commands { CommandGroup(replacing: .newItem) {} }
+    }
+}
+
+enum Brand {
+    static let accent = Color(red: 0.16, green: 0.40, blue: 0.98)
+}
+
+// MARK: - Demo data (screenshots only)
+
+enum Demo {
+    static let tints: [(Color, Color)] = [
+        (Color(red: 0.55, green: 0.62, blue: 0.70), Color(red: 0.20, green: 0.24, blue: 0.30)),
+        (Color(red: 0.78, green: 0.66, blue: 0.52), Color(red: 0.30, green: 0.24, blue: 0.20)),
+        (Color(red: 0.52, green: 0.66, blue: 0.60), Color(red: 0.16, green: 0.26, blue: 0.24)),
+        (Color(red: 0.70, green: 0.58, blue: 0.66), Color(red: 0.26, green: 0.20, blue: 0.26)),
+        (Color(red: 0.62, green: 0.70, blue: 0.78), Color(red: 0.18, green: 0.22, blue: 0.34)),
+        (Color(red: 0.80, green: 0.72, blue: 0.58), Color(red: 0.36, green: 0.28, blue: 0.18)),
+    ]
+
+    static func placeholder(for id: String) -> some View {
+        let t = tints[abs(id.hashValue) % tints.count]
+        return LinearGradient(colors: [t.0, t.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    @MainActor static func model(stage: Stage) -> AppModel {
+        let m = AppModel()
+        m.isDemo = true
+        let cal = Calendar.current
+        let spec: [(Int, Int, Int, Double)] = [
+            (2026, 11, 34, 2.7), (2026, 10, 41, 2.5), (2026, 9, 17, 1.8), (2026, 8, 29, 2.5),
+            (2026, 7, 20, 2.4), (2026, 6, 12, 0.4), (2026, 1, 56, 0.9),
+            (2025, 12, 54, 0.8), (2025, 9, 146, 1.0), (2025, 7, 12, 1.1), (2025, 5, 8, 0.1),
+        ]
+        var items: [VideoItem] = []
+        for (y, mo, n, gb) in spec {
+            for k in 0..<n {
+                let day = 1 + (k * 7) % 27
+                let date = cal.date(from: DateComponents(year: y, month: mo, day: day, hour: 9 + k % 10, minute: k % 60))!
+                items.append(VideoItem(
+                    id: "demo-\(y)-\(mo)-\(k)", date: date, duration: Double(6 + (k * 37) % 170),
+                    bytes: Int64(gb * 1_000_000_000 / Double(n)), filename: "IMG_\(4000 + k).MOV",
+                    isLocal: (k + mo) % 4 != 0, hasEdit: k % 9 == 0, editExtension: "mov"))
+            }
+        }
+        m.months = AppModel.group(items)
+        m.selected = ["2026-08", "2026-07", "2026-10"]
+        m.focus = "2026-08"
+        m.volumes = [
+            Destination(id: "/Volumes/Samsung T7", name: "Samsung T7", folder: URL(fileURLWithPath: "/Volumes/Samsung T7/videoferry"),
+                        free: 812_000_000_000, capacity: 1_000_000_000_000, format: "APFS", isVolume: true),
+            Destination(id: "/Volumes/Archive", name: "Archive", folder: URL(fileURLWithPath: "/Volumes/Archive/videoferry"),
+                        free: 214_000_000_000, capacity: 2_000_000_000_000, format: "ExFAT", isVolume: true),
+        ]
+        m.destination = m.volumes[0]
+        let job = TransferJob()
+        let sel = m.selectedItems
+        job.total = sel.count
+        job.bytesTotal = sel.reduce(0) { $0 + $1.bytes }
+        if stage == .transfer {
+            job.done = 31
+            job.bytesDone = Int64(Double(job.bytesTotal) * 0.41)
+            job.current = "IMG_4031.MOV"
+            job.startedAt = Date().addingTimeInterval(-95)
+        } else {
+            job.phase = .finished
+            job.records = sel.map { var r = CopyRecord(item: $0, file: URL(fileURLWithPath: "/tmp/x")); r.copied = true; r.verified = true; return r }
+            job.done = sel.count
+            job.verified = sel.count
+        }
+        m.job = job
+        m.removed = stage == .done
+        m.stage = stage
+        return m
+    }
+}
+
+// MARK: - Offscreen screenshots of the real views (no screen access needed)
+
+enum Snapshot {
+    @MainActor static func run(outDir: URL) {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let shots: [(String, Stage, Bool)] = [
+            ("1-browse", .browse, false), ("1-browse-dark", .browse, true), ("2-destination", .destination, false),
+            ("3-transfer", .transfer, false), ("4-result", .result, false), ("5-done", .done, false),
+        ]
+        let size = NSSize(width: 1180, height: 760)
+        for (name, stage, dark) in shots {
+            let model = Demo.model(stage: stage)
+            let host = NSHostingView(rootView: RootView().environment(model)
+                .environment(\.controlActiveState, .key)
+                .frame(width: size.width, height: size.height))
+            host.frame = NSRect(origin: .zero, size: size)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .fullSizeContentView, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+            window.orderBack(nil)
+            for _ in 0..<6 {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            }
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let url = outDir.appendingPathComponent("\(name).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            print("wrote", url.path)
+            window.orderOut(nil)
+        }
+    }
+}
+
+// MARK: - Headless check of the engine against the real library (copies, never deletes)
+
+enum SelfTest {
+    @MainActor static func run(dest: URL) {
+        Task { @MainActor in
+            print("photos access:", PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue)
+            let items = await Task.detached { LibraryService.shared.loadVideos() }.value
+            let months = AppModel.group(items)
+            print("videos:", items.count, "size:", Fmt.bytes(items.reduce(0) { $0 + $1.bytes }), "months:", months.count,
+                  "icloud-only:", items.filter { !$0.isLocal }.count, "edited:", items.filter(\.hasEdit).count)
+            let picks = [
+                items.filter(\.isLocal).min { $0.bytes < $1.bytes },
+                items.filter { !$0.isLocal }.min { $0.bytes < $1.bytes },
+                items.filter(\.hasEdit).min { $0.bytes < $1.bytes },
+            ].compactMap { $0 }
+            let job = TransferJob()
+            try? FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+            await TransferEngine.run(items: picks, dest: Volumes.folder(dest), job: job)
+            for r in job.records {
+                print("-", r.item.filename, r.item.isLocal ? "local" : "icloud", r.item.hasEdit ? "edited" : "", "copied:", r.copied, "verified:", r.verified, r.note)
+            }
+            if let r = job.records.first(where: \.verified), let h = try? FileHandle(forUpdating: r.file) {
+                try? h.seek(toOffset: 1000)
+                let b = (try? h.read(upToCount: 1))?.first ?? 0
+                try? h.seek(toOffset: 1000)
+                try? h.write(contentsOf: Data([b ^ 1]))
+                try? h.close()
+                let v = TransferEngine.verify(r)
+                print("after flipping one bit:", v.verified ? "PASSED (bad)" : "caught", "-", v.note)
+            }
+            print("manifest:", job.manifest?.path ?? "none")
+            exit(0)
+        }
+        dispatchMain()
+    }
+}

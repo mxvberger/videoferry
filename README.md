@@ -1,46 +1,49 @@
 # videoferry
 
-Moves videos out of Apple Photos onto a drive, month by month. Frees iCloud space without losing a file.
+Move videos from Apple Photos to a drive, month by month. Every copy is checked before anything leaves Photos.
+
+![videoferry](docs/screenshot-browse.png)
 
 ## What it does
 
-1. Shows a table: month, number of videos, size, how many sit only in iCloud.
-2. You pick months: `2024`, `2024-03`, `2024-01..2024-06`, several with commas, or `all`.
-3. A folder picker opens on the list of drives. Pick the drive or a folder on it.
-4. Copies each video to `<folder>/YYYY/YYYY-MM/YYYY-MM-DD_HHMMSS_<name>`. iCloud-only videos are downloaded on the way. Edited videos also get their edited version.
-5. **Verifier:** reads every file back from the drive and compares its SHA-256 fingerprint with the bytes that came out of Photos.
-6. Deletes only the videos that passed the verifier, after you say yes. macOS asks once more. Deleted videos stay in Recently Deleted for 30 days.
+1. Shows your videos by month, with how much space each month takes. Sort by date or by size.
+2. You tick the months to move. Click any video to watch it.
+3. You pick your drive. videoferry checks that everything fits.
+4. It copies each video, downloading it from iCloud if needed, then reads every copy back from the drive and compares it with the original, bit for bit.
+5. Only then can you remove the videos from Photos. macOS asks you to confirm. Removed videos stay in Recently Deleted for 30 days.
 
-A run that stops can be started again with the same months. Files already on the drive are skipped. Files that failed the verifier are copied again.
+Videos land on the drive as `videoferry/2026/2026-08/2026-08-14_183012_IMG_4417.MOV`, sorted by year and month. Edited videos get their edited version too.
 
-Every run writes `videoferry-manifest-<time>.csv` into the folder: one row per video with path, fingerprint and result.
+videoferry works only with your own library. Videos in shared iCloud albums are left alone: they don't use your iCloud storage, and removing them would remove them for everyone in the album.
 
-## Use
+## Install
+
+1. Download `videoferry-<version>.zip` from [Releases](../../releases) and open it.
+2. Drag `videoferry` into your Applications folder.
+3. Open it. macOS says it can't check the app, because videoferry isn't registered with Apple. Click **Done**.
+4. Open **System Settings › Privacy & Security**, scroll down, and click **Open Anyway** next to videoferry. Confirm with your password.
+
+You do steps 3 and 4 once. After that videoferry opens like any app.
+
+Needs macOS 14 Sonoma or newer. Runs on Apple silicon and Intel Macs.
+
+## Privacy
+
+videoferry runs only on your Mac. It sends nothing anywhere. It reads Photos through Apple's own interface (PhotoKit), so the Photos app can stay closed.
+
+## For developers
 
 ```
-videoferry                    # full run
-videoferry --list             # table only
-videoferry --keep             # copy and verify, never delete
-videoferry --months 2024 --dest /Volumes/Drive
-videoferry --shared           # only the iCloud Shared Library
-videoferry verify <manifest>  # check an earlier run's files again
-videoferry delete <manifest>  # verify again, then delete that run's videos
+swift build                     # debug build (use Xcode's toolchain: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer)
+./scripts/build-app.sh          # dist/videoferry.app + zip, universal, ad-hoc signed
+.build/debug/Videoferry --snapshot <dir>   # renders every screen with demo data to PNG
+.build/debug/Videoferry --selftest <dir>   # copies and verifies 3 real videos, never deletes
 ```
 
-## Setup on a new Mac
+Pushing a tag `v*` builds the app on GitHub Actions and attaches the zip to a release.
 
-1. Install uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`
-2. Get the script: clone this repo, or copy `videoferry.py` over.
-3. `chmod +x videoferry.py && ln -s "$PWD/videoferry.py" ~/.local/bin/videoferry`
-4. First run: macOS asks "Terminal would like to access your Photos". Allow it.
-   If reading the library still fails, give Terminal Full Disk Access in
-   System Settings > Privacy & Security.
+`cli/videoferry.py` is the same engine as a command-line tool (uses [osxphotos](https://github.com/RhetTbull/osxphotos), run with [uv](https://docs.astral.sh/uv/)).
 
-The first run takes about 30 seconds: uv fetches osxphotos and PyObjC once.
+## Licence
 
-## Limits
-
-- Videos only. Photos stay.
-- Hidden videos are skipped while the Hidden album is locked. Unhide them to include them.
-- FAT32 drives can't hold files over 4 GB. The script stops if a picked video is bigger. Use exFAT or APFS.
-- Space frees up only after Recently Deleted is emptied, or after 30 days.
+MIT

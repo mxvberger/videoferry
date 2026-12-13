@@ -132,6 +132,8 @@ def load_videos(scope: str):
     db = osxphotos.PhotosDB(verbose=None)
     vids = db.photos(movies=True, images=False)
     vids = [p for p in vids if not (getattr(p, "syndicated", False) and not getattr(p, "saved_to_library", True))]
+    in_shared_albums = sum(1 for p in vids if p.shared)
+    vids = [p for p in vids if not p.shared]  # shared iCloud albums: free no storage, deleting hits every member
     hidden = sum(1 for p in vids if p.hidden)
     vids = [p for p in vids if not p.hidden]  # locked Hidden album: PhotoKit can neither read nor delete them
     shared = sum(1 for p in vids if p.shared_library)
@@ -139,7 +141,7 @@ def load_videos(scope: str):
         vids = [p for p in vids if p.shared_library]
     elif scope == "personal":
         vids = [p for p in vids if not p.shared_library]
-    return db, vids, shared, hidden
+    return db, vids, shared, hidden, in_shared_albums
 
 
 def table(vids):
@@ -504,9 +506,11 @@ def main():
     a = ap.parse_args()
     scope = "shared" if a.shared else "personal" if a.personal else "all"
 
-    db, vids, shared, hidden = load_videos(scope)
+    db, vids, shared, hidden, in_albums = load_videos(scope)
     print(f"Library: {db.library_path}")
     print(f"Videos in scope '{scope}': {len(vids)}  (in Shared Library: {shared})")
+    if in_albums:
+        print(f"Skipped {in_albums} videos in shared iCloud albums: they use no iCloud storage, and deleting them removes them for everyone in the album.")
     if hidden:
         print(f"Skipped {hidden} hidden videos: the locked Hidden album blocks access. Unhide them to include them.")
     if not vids:
